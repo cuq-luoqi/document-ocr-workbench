@@ -1,0 +1,15 @@
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+**/.venv/
+
+# Downloaded models and generated demo outputs
+models/
+demo/out/
+
+# Generated evaluation reports
+evaluate_report.json
+
+# Machine-specific MCP client configuration
+skills/xiaomi-ocr/mcp-config.json
