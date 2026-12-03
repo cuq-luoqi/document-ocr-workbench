@@ -83,7 +83,7 @@ function paintResult() {
   } else {
     el.classList.remove("typing", "source-view");
     el.classList.add("markdown");
-    el.innerHTML = state.lastTask === "images" ? renderExtractedImages(state.extractedImages || []) : state.lastTask === "kie" ? "<pre><code>" + escapeHtml(state.lastText) + "</code></pre>" : renderMarkdown(normalizeOcrOutput(state.lastText));
+    el.innerHTML = state.lastTask === "images" ? renderExtractedImages(state.extractedImages || [], state.lastMeta && state.lastMeta.save_dir) : state.lastTask === "kie" ? "<pre><code>" + escapeHtml(state.lastText) + "</code></pre>" : renderMarkdown(normalizeOcrOutput(state.lastText));
   }
   const pane = $("resPane");
   if (pane) pane.scrollTop = 0;
@@ -1010,9 +1010,10 @@ async function runPdfParse(file) {
     usage: status.usage || {}, model: status.model || "本地视觉模型", pages: status.total || 0, warning: status.status !== "done" ? (status.error || "部分页面未完成") : "" };
 }
 
-function renderExtractedImages(images) {
-  if (!images.length) return '<p>这份 PDF 没有找到符合条件的内嵌图片。</p>';
-  return '<div class="extracted-grid">' + images.map(function (item) {
+function renderExtractedImages(images, saveDir) {
+  const saved = saveDir ? '<p class="save-location">已自动保存到：<code>' + escapeHtml(saveDir) + '</code></p>' : '';
+  if (!images.length) return saved + '<p>这份 PDF 没有找到符合条件的内嵌图片。</p>';
+  return saved + '<div class="extracted-grid">' + images.map(function (item) {
     return '<article class="extracted-card"><img src="' + item.image + '" alt="第 ' + item.page + ' 页图片" />' +
       '<div><strong>第 ' + item.page + ' 页 · 图片 ' + item.index + '</strong><p>' + escapeHtml(item.description) + '</p>' +
       '<a href="' + item.image + '" download="page-' + item.page + '-image-' + item.index + '.jpg">下载图片 ↓</a></div></article>';
@@ -1025,7 +1026,7 @@ async function runPdfImageExtraction(file) {
     body: JSON.stringify({pdf_base64: await fileToDataUrl(file)})});
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "图片提取失败");
-  return data.images || [];
+  return data;
 }
 
 $("srcPane").onclick = async function () {
@@ -1062,15 +1063,16 @@ $("srcPane").onclick = async function () {
   try {
     let data;
     if (isPdf && task === "images") {
-      const images = await runPdfImageExtraction(state.custom.file);
+      const extraction = await runPdfImageExtraction(state.custom.file);
+      const images = extraction.images || [];
       state.extractedImages = images;
       const content = images.length ? images.map(item => `第 ${item.page} 页 · 图片 ${item.index}\n${item.description}`).join("\n\n") : "这份 PDF 没有找到符合条件的内嵌图片。";
-      recordResult(content, {images: images.length});
+      recordResult(content, {images: images.length, save_dir: extraction.save_dir});
       el.classList.remove("typing");
       el.classList.add("markdown");
-      el.innerHTML = renderExtractedImages(images);
+      el.innerHTML = renderExtractedImages(images, extraction.save_dir);
       uiText("pillModeText", () => "图片 · " + images.length); setLed("on");
-      uiText("sideHint", () => "已提取 " + images.length + " 张图片");
+      uiText("sideHint", () => "已提取 " + images.length + " 张图片 · 已保存至 " + extraction.save_dir);
       uiText("stageHint", () => "图片提取完成");
     } else if (isPdf) {
       data = await runPdfParse(state.custom.file);
@@ -1276,25 +1278,25 @@ document.addEventListener("keydown", event => {
 });
 
 /* load */
-function loadShowcase() {
-  return fetch("/showcase.json")
-    .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-    .then(function (data) {
-      state.items = (data && data.items) || [];
-      renderThumbs();
-      uiText("sampleCount", () => t("{count} 个样例", {count: state.items.length}));
-      const first = state.items[0];
-      if (first) selectItem(first.id);
-    })
-    .catch(function (e) {
-      uiText("stageTitle", () => t("Showcase 加载失败"));
-      showError(e.message);
-    });
-}
+// function loadShowcase() {
+//   return fetch("/showcase.json")
+//     .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+//     .then(function (data) {
+//       state.items = (data && data.items) || [];
+//       renderThumbs();
+//       uiText("sampleCount", () => t("{count} 个样例", {count: state.items.length}));
+//       const first = state.items[0];
+//       if (first) selectItem(first.id);
+//     })
+//     .catch(function (e) {
+//       uiText("stageTitle", () => t("Showcase 加载失败"));
+//       showError(e.message);
+//     });
+// }
 
 (function init() {
   if (!localStorage.getItem(LS_KEY)) localStorage.setItem(LS_KEY, JSON.stringify(DEFAULT_CFG));
-  loadShowcase();
+  // loadShowcase();
   checkHealth();
   fetch("/api/runtime").then(r => r.ok ? r.json() : Promise.reject()).then(info => {
     if (!runtimeState) showRuntime(info);

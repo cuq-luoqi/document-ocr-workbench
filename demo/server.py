@@ -14,6 +14,7 @@ import importlib.util
 import json
 import mimetypes
 import io
+import re
 from contextlib import closing
 import math
 import os
@@ -31,6 +32,31 @@ STATIC = ROOT / "static"
 SAMPLES = ROOT / "samples"
 EXAMPLE_PICS = ROOT.parent / "example_pics"
 BOOK_TMP = ROOT / "out" / "books"
+
+CAPTION_RE = re.compile(r"^(?:图(?:片|表)?\s*\w[\w.－-]*|(?:fig(?:ure)?|image)\.?\s*\w[\w.－-]*)\s*[:：.、-]?\s*\S+", re.IGNORECASE)
+
+
+def image_context(textpage, bounds, page_size):
+    """Use nearby PDF text, preferring a printed figure caption below the image."""
+    left, bottom, right, top = bounds
+    width, height = page_size
+    for start in range(0, 125, 25):
+        bands = ((max(0, bottom - start - 25), max(0, bottom - start)),
+                 (min(height, top + start), min(height, top + start + 25)))
+        for low, high in bands:
+            if high <= low:
+                continue
+            lines = textpage.get_text_bounded(0, low, width, high).splitlines()
+            for line in lines:
+                caption = " ".join(line.split())
+                if CAPTION_RE.match(caption):
+                    return caption[:240], "caption"
+    low, high = max(0, bottom - 70), min(height, top + 70)
+    nearby = [" ".join(line.split()) for line in textpage.get_text_bounded(0, low, width, high).splitlines()]
+    nearby = [line for line in nearby if len(line) >= 8]
+    if nearby:
+        return "图片附近原文：" + nearby[0][:200], "nearby_text"
+    return "未找到可提取的图片说明文字", "no_text"
 
 MAX_BODY = 80 * 1024 * 1024  # 80 MB (PDF books)
 
@@ -518,7 +544,7 @@ class Handler(SimpleHTTPRequestHandler):
         self._json(200, {"id": jid, "source": pdf_name, "concurrency": concurrency, "mode": mode})
 
     def _handle_pdf_images(self):
-        """Extract embedded raster images and describe each with the configured model."""
+        """Save embedded raster images and their nearby printed PDF captions."""
         req = self._read_json()
         if req is None:
             return
@@ -530,29 +556,44 @@ class Handler(SimpleHTTPRequestHandler):
             if not raw.startswith(b"%PDF"):
                 raise ValueError("请上传有效的 PDF 文件")
             items = []
+            job_id = uuid.uuid4().hex[:12]
+            task_dir = BOOK_TMP / job_id
+            images_dir = task_dir / "images"
             with pdfium.PdfDocument(raw) as doc:
                 if len(doc) > 100:
                     raise ValueError("图片提取最多支持 100 页 PDF")
+                images_dir.mkdir(parents=True, exist_ok=True)
+                (task_dir / "source.pdf").write_bytes(raw)
                 for page_no in range(len(doc)):
                     with closing(doc[page_no]) as page:
-                        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
-                            with closing(obj):
-                                image = obj.get_bitmap().to_pil().convert("RGB")
-                                if image.width < 64 or image.height < 64:
-                                    continue
-                                if len(items) >= 30:
-                                    raise ValueError("单次最多提取 30 张图片，请拆分 PDF")
-                                image.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-                                output = io.BytesIO()
-                                image.save(output, format="JPEG", quality=88, optimize=True)
-                                picture = output.getvalue()
-                                answer = mcp_pipeline()._chat(
-                                    picture, "Describe the main visual content of this image in concise Chinese. Do not invent details or transcribe the entire image.",
-                                    256, model_url=LOCAL_MODEL_URL, model=LOCAL_MODEL)
-                                items.append({"page": page_no + 1, "index": len(items) + 1,
-                                              "image": "data:image/jpeg;base64," + base64.b64encode(picture).decode(),
-                                              "description": answer["text"].strip()})
-            self._json(200, {"images": items})
+                        with closing(page.get_textpage()) as textpage:
+                            page_size = page.get_size()
+                            for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+                                with closing(obj):
+                                    image = obj.get_bitmap().to_pil().convert("RGB")
+                                    if image.width < 64 or image.height < 64:
+                                        continue
+                                    if len(items) >= 30:
+                                        raise ValueError("单次最多提取 30 张图片，请拆分 PDF")
+                                    caption, source_type = image_context(textpage, obj.get_bounds(), page_size)
+                                    image.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+                                    output = io.BytesIO()
+                                    image.save(output, format="JPEG", quality=88, optimize=True)
+                                    picture = output.getvalue()
+                                    number = len(items) + 1
+                                    filename = f"page-{page_no + 1:03d}-image-{number:03d}.jpg"
+                                    (images_dir / filename).write_bytes(picture)
+                                    items.append({"page": page_no + 1, "index": number,
+                                                  "image": "data:image/jpeg;base64," + base64.b64encode(picture).decode(),
+                                                  "filename": filename, "description": caption,
+                                                  "source_type": source_type})
+            report = "\n\n".join(f"## 第 {item['page']} 页 · 图片 {item['index']}\n\n"
+                                  f"![{item['description']}](images/{item['filename']})\n\n"
+                                  f"说明来源：{item['source_type']}\n\n{item['description']}" for item in items)
+            (task_dir / "images.md").write_text(report or "未找到符合条件的内嵌图片。\n", encoding="utf-8")
+            manifest = [{key: value for key, value in item.items() if key != "image"} for item in items]
+            (task_dir / "images.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._json(200, {"images": items, "save_dir": str(task_dir), "report_path": str(task_dir / "images.md")})
         except Exception as exc:
             self._json(400, {"error": str(exc)})
 

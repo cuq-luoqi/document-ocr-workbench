@@ -411,9 +411,20 @@ def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
                 monitor.check_cancelled()
             if pages[i] is None:
                 return i, {"ok": True, "text": "", "usage": {}, "ms": 0, "error": ""}
-            result = ocr_image(image_base64=base64.b64encode(pages[i]).decode(), mode=mode,
-                               max_tokens=max_tokens, monitor=monitor, page=i + 1, prompt=prompt,
-                               concurrency=concurrency, chat_options=chat_options)
+            image_b64 = base64.b64encode(pages[i]).decode()
+            try:
+                result = ocr_image(image_base64=image_b64, mode=mode,
+                                   max_tokens=max_tokens, monitor=monitor, page=i + 1, prompt=prompt,
+                                   concurrency=concurrency, chat_options=chat_options)
+            except RuntimeError as exc:
+                retry_tokens = min(max_tokens * 2, 16384)
+                if mode != "page" or "output was truncated" not in str(exc) or retry_tokens <= max_tokens:
+                    raise
+                if monitor:
+                    monitor.emit("ocr", "retry", f"Page {i + 1} output reached {max_tokens} tokens; retrying with {retry_tokens}", page=i + 1)
+                result = ocr_image(image_base64=image_b64, mode=mode,
+                                   max_tokens=retry_tokens, monitor=monitor, page=i + 1, prompt=prompt,
+                                   concurrency=concurrency, chat_options=chat_options)
             return i, {"ok": True, "text": result["markdown"], "usage": result.get("usage", {}),
                        "ms": int((time.monotonic() - started) * 1000), "error": ""}
         except Exception as exc:

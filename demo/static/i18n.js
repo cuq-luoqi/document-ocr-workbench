@@ -23,7 +23,7 @@ const I18N_EN = {
   "文档智能工作台": "Document Studio",
   "文档工作台首页": "Document Studio home",
   "图片提取": "Extract images",
-  "上传 PDF 后提取其中的内嵌图片，并为每张图片生成简短描述。每次最多 100 页、30 张图片。": "Upload a PDF to extract embedded images and generate a short description for each. Up to 100 pages and 30 images.",
+  "上传 PDF 后提取内嵌图片，并读取图片附近的文档原文作为说明。结果自动保存到 demo/out/books。每次最多 100 页、30 张图片。": "Extract embedded PDF images and use nearby document text as their captions. Results are saved to demo/out/books. Up to 100 pages and 30 images.",
   "文档工作台": "Document Studio",
   "检查服务…": "Checking service…",
   "Hugging Face 模型主页": "Hugging Face model page",

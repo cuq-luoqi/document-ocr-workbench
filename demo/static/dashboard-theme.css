@@ -28,6 +28,7 @@ html[data-theme="light"] .extracted-card{background:#f5fbff}
 .art-body{background:radial-gradient(circle at center,#173d5e,#0b2034 70%)}
 .res-body{background:#0b2034}.source-caption,.result-toolbar{background:#12304b}
 .extracted-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
+.save-location{margin:0 0 14px;color:var(--ink2);font-size:12px;overflow-wrap:anywhere}.save-location code{color:var(--accent)}
 .extracted-card{overflow:hidden;border:1px solid var(--line);border-radius:10px;background:#13314c}
 .extracted-card img{display:block;width:100%;height:180px;object-fit:contain;background:#071625}
 .extracted-card>div{padding:13px}.extracted-card strong{font-size:12px;color:#bde6ff}.extracted-card p{font-size:12px;line-height:1.6;margin:8px 0;color:var(--ink)}
