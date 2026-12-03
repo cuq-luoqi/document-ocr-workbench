@@ -13,6 +13,8 @@ import base64
 import importlib.util
 import json
 import mimetypes
+import io
+from contextlib import closing
 import math
 import os
 import sys
@@ -338,6 +340,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._handle_run(stream=True, mode="region")
         if path == "/api/book":
             return self._handle_book_start()
+        if path == "/api/pdf/images":
+            return self._handle_pdf_images()
         if path.startswith("/api/book/") and path.endswith("/cancel"):
             jid = path.split("/")[-2]
             if not job_get(jid):
@@ -512,6 +516,45 @@ class Handler(SimpleHTTPRequestHandler):
         )
         th.start()
         self._json(200, {"id": jid, "source": pdf_name, "concurrency": concurrency, "mode": mode})
+
+    def _handle_pdf_images(self):
+        """Extract embedded raster images and describe each with the configured model."""
+        req = self._read_json()
+        if req is None:
+            return
+        try:
+            import pypdfium2 as pdfium
+            from PIL import Image
+            encoded = (req.get("pdf_base64") or "").split(",", 1)[-1]
+            raw = base64.b64decode(encoded, validate=True)
+            if not raw.startswith(b"%PDF"):
+                raise ValueError("请上传有效的 PDF 文件")
+            items = []
+            with pdfium.PdfDocument(raw) as doc:
+                if len(doc) > 100:
+                    raise ValueError("图片提取最多支持 100 页 PDF")
+                for page_no in range(len(doc)):
+                    with closing(doc[page_no]) as page:
+                        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+                            with closing(obj):
+                                image = obj.get_bitmap().to_pil().convert("RGB")
+                                if image.width < 64 or image.height < 64:
+                                    continue
+                                if len(items) >= 30:
+                                    raise ValueError("单次最多提取 30 张图片，请拆分 PDF")
+                                image.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+                                output = io.BytesIO()
+                                image.save(output, format="JPEG", quality=88, optimize=True)
+                                picture = output.getvalue()
+                                answer = mcp_pipeline()._chat(
+                                    picture, "Describe the main visual content of this image in concise Chinese. Do not invent details or transcribe the entire image.",
+                                    256, model_url=LOCAL_MODEL_URL, model=LOCAL_MODEL)
+                                items.append({"page": page_no + 1, "index": len(items) + 1,
+                                              "image": "data:image/jpeg;base64," + base64.b64encode(picture).decode(),
+                                              "description": answer["text"].strip()})
+            self._json(200, {"images": items})
+        except Exception as exc:
+            self._json(400, {"error": str(exc)})
 
     def _save_upload(self, b64: str, name: str) -> Path:
         try:

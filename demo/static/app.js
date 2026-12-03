@@ -1,4 +1,4 @@
-/* Xiaomi-OCR-0 · split compare + typewriter */
+/* Document intelligence workbench */
 
 const DEFAULT_CFG = {
   max_tokens: 4096,
@@ -17,6 +17,7 @@ const state = {
   mode: "page", // page | region
   task: "document", // document | kie | vqa
   pdfUrl: null,
+  extractedImages: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -30,7 +31,7 @@ function applyTheme(t) {
 }
 (function () {
   let t = localStorage.getItem(THEME_KEY);
-  if (!t) t = "light";
+  if (!t) t = "dark";
   applyTheme(t);
 })();
 $("btnTheme").onclick = function () {
@@ -75,7 +76,6 @@ function paintResult() {
     el.classList.remove("typing");
     el.classList.add("source-view");
     el.textContent = JSON.stringify({
-      model: (state.lastMeta && state.lastMeta.model) || "SeerRay-Lab/Xiaomi-OCR-0",
       latency_ms: state.lastMeta ? state.lastMeta.latency_ms : null,
       usage: (state.lastMeta && state.lastMeta.usage) || null,
       content: state.lastText,
@@ -83,7 +83,7 @@ function paintResult() {
   } else {
     el.classList.remove("typing", "source-view");
     el.classList.add("markdown");
-    el.innerHTML = state.lastTask === "kie" ? "<pre><code>" + escapeHtml(state.lastText) + "</code></pre>" : renderMarkdown(normalizeOcrOutput(state.lastText));
+    el.innerHTML = state.lastTask === "images" ? renderExtractedImages(state.extractedImages || []) : state.lastTask === "kie" ? "<pre><code>" + escapeHtml(state.lastText) + "</code></pre>" : renderMarkdown(normalizeOcrOutput(state.lastText));
   }
   const pane = $("resPane");
   if (pane) pane.scrollTop = 0;
@@ -191,13 +191,14 @@ function updateTaskInputs() {
   $("docPromptWrap").hidden = !isDoc || region;
   $("kieFieldsWrap").hidden = state.task !== "kie";
   $("vqaQuestionWrap").hidden = state.task !== "vqa";
+  $("imageExtractNote").hidden = state.task !== "images";
   $("regionPromptNote").hidden = !region;
   document.querySelectorAll("#modeSeg button").forEach(function (b) {
     b.disabled = !isDoc || state.busy;
     b.setAttribute("aria-pressed", String(b.dataset.mode === state.mode));
     b.classList.toggle("active", b.dataset.mode === state.mode);
   });
-  if (isPdf && !isDoc) {
+  if (isPdf && !isDoc && state.task !== "images") {
     state.task = "document";
     document.querySelectorAll("#taskSeg button").forEach(function (b) { b.classList.toggle("active", b.dataset.task === "document"); });
     updateTaskInputs();
@@ -214,7 +215,8 @@ function updateTaskInputs() {
   seg.addEventListener("click", function (e) {
     const b = e.target.closest("button[data-task]");
     if (!b || state.busy) return;
-    if (state.custom && state.custom.isPdf && b.dataset.task !== "document") { showError("PDF 支持文档解析；字段提取和问答请选择图像。"); return; }
+    if (b.dataset.task === "images" && !(state.custom && state.custom.isPdf)) { showError("图片提取需要先上传 PDF 文件。"); return; }
+    if (state.custom && state.custom.isPdf && !["document", "images"].includes(b.dataset.task)) { showError("PDF 支持文档解析和图片提取；字段提取和问答请选择图像。"); return; }
     state.task = b.dataset.task;
     if (state.task !== "document") state.mode = "page";
     seg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("active", x === b); });
@@ -766,6 +768,7 @@ function resetResult() {
   state.typedDone = false;
   state.lastText = "";
   state.lastMeta = null;
+  state.extractedImages = null;
   $("btnCopy").disabled = true;
   $("btnDownload").disabled = true;
   $("resText").classList.remove("source-view", "typing");
@@ -1004,7 +1007,25 @@ async function runPdfParse(file) {
   const raw = await rawRes.json();
   if (!rawRes.ok || raw.error) throw new Error(raw.error || "读取解析结果失败");
   return { content: raw.markdown || "", latency_ms: raw.elapsed_ms || status.elapsed_ms || 0,
-    usage: status.usage || {}, model: status.model || "SeerRay-Lab/Xiaomi-OCR-0", pages: status.total || 0, warning: status.status !== "done" ? (status.error || "部分页面未完成") : "" };
+    usage: status.usage || {}, model: status.model || "本地视觉模型", pages: status.total || 0, warning: status.status !== "done" ? (status.error || "部分页面未完成") : "" };
+}
+
+function renderExtractedImages(images) {
+  if (!images.length) return '<p>这份 PDF 没有找到符合条件的内嵌图片。</p>';
+  return '<div class="extracted-grid">' + images.map(function (item) {
+    return '<article class="extracted-card"><img src="' + item.image + '" alt="第 ' + item.page + ' 页图片" />' +
+      '<div><strong>第 ' + item.page + ' 页 · 图片 ' + item.index + '</strong><p>' + escapeHtml(item.description) + '</p>' +
+      '<a href="' + item.image + '" download="page-' + item.page + '-image-' + item.index + '.jpg">下载图片 ↓</a></div></article>';
+  }).join('') + '</div>';
+}
+
+async function runPdfImageExtraction(file) {
+  if (file.size > 55 * 1024 * 1024) throw new Error("PDF 超过 55 MiB；请拆分文件后重试。");
+  const res = await fetch("/api/pdf/images", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({pdf_base64: await fileToDataUrl(file)})});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "图片提取失败");
+  return data.images || [];
 }
 
 $("srcPane").onclick = async function () {
@@ -1040,7 +1061,18 @@ $("srcPane").onclick = async function () {
 
   try {
     let data;
-    if (isPdf) {
+    if (isPdf && task === "images") {
+      const images = await runPdfImageExtraction(state.custom.file);
+      state.extractedImages = images;
+      const content = images.length ? images.map(item => `第 ${item.page} 页 · 图片 ${item.index}\n${item.description}`).join("\n\n") : "这份 PDF 没有找到符合条件的内嵌图片。";
+      recordResult(content, {images: images.length});
+      el.classList.remove("typing");
+      el.classList.add("markdown");
+      el.innerHTML = renderExtractedImages(images);
+      uiText("pillModeText", () => "图片 · " + images.length); setLed("on");
+      uiText("sideHint", () => "已提取 " + images.length + " 张图片");
+      uiText("stageHint", () => "图片提取完成");
+    } else if (isPdf) {
       data = await runPdfParse(state.custom.file);
       el.classList.remove("typing");
       el.classList.add("markdown");
@@ -1147,7 +1179,7 @@ function showRuntime(state) {
       if (name === "layout" && info.loaded && info.requested_device && info.requested_device !== "auto" && info.requested_device !== info.device)
         return t("请求 {requested}，实际 {actual}", {requested: info.requested_device, actual: label});
       if (info.device === "unknown") return info.note || t("尚无实际设备依据");
-      return name === "layout" ? "PP-DocLayoutV3" : (info.backend || "Xiaomi-OCR-0");
+      return name === "layout" ? "PP-DocLayoutV3" : (info.backend || "本地视觉模型");
     });
   }
   const counts = Object.entries(state.progress_counts || {});

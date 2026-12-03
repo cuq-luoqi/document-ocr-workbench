@@ -1,0 +1,35 @@
+/* Adapted from the supplied index.css and home.css dashboard styles.
+   Their original fixed canvas and missing image URLs are replaced with CSS surfaces. */
+:root,html[data-theme="dark"]{
+  --accent:#3cafff;--accent-soft:#123b61;--bg:#081727;--bg2:#10283f;
+  --panel-solid:#10243a;--line:#245071;--line2:#39749a;
+  --ink:#eef8ff;--ink2:#a9c5da;--ink3:#7eabc7;--ok:#44d4bb;--err:#ff8b90;
+  --sans:'Alibaba PuHuiTi 2.0','Noto Sans SC','Microsoft YaHei',sans-serif;
+  color-scheme:dark;
+}
+body{background:radial-gradient(circle at 72% -20%,#174a78 0,transparent 45%),linear-gradient(135deg,#0a1a2d,#081727);min-height:100vh}
+html[data-theme="light"]{--accent:#167bc3;--accent-soft:#dceefa;--bg:#eff7fd;--bg2:#e3f0f9;--panel-solid:#fff;--line:#b7d5e8;--line2:#8ab8d2;--ink:#142f45;--ink2:#42647a;--ink3:#6d8ca0;--ok:#167f72;--err:#b94a54;color-scheme:light}
+html[data-theme="light"] body{background:linear-gradient(135deg,#eaf5fc,#d9eaf7)}
+html[data-theme="light"] .workspace,html[data-theme="light"] .pane,html[data-theme="light"] .runtime-panel{background:#fff}
+html[data-theme="light"] .res-body,html[data-theme="light"] .art-body{background:#edf6fc}
+html[data-theme="light"] .extracted-card{background:#f5fbff}
+.shell{min-height:100vh}.topbar{background:linear-gradient(90deg,#0c2038,#123c61);border-bottom-color:#39749a;box-shadow:0 8px 25px #0003}
+.brand-mark{display:grid;place-items:center;width:33px;height:33px;border:1px solid #48b9ff;border-radius:8px;color:#dcf6ff;background:#1b567c;font-size:22px;box-shadow:0 0 18px #3cafff55}
+.brand b{font-size:17px;letter-spacing:1px;background:linear-gradient(90deg,#fff,#3cafff);background-clip:text;-webkit-text-fill-color:transparent}
+.hero{background:linear-gradient(110deg,#102d4a,#0c2238);border:1px solid var(--line);border-radius:16px;padding:28px 32px;margin-top:26px}
+.hero h1{background:linear-gradient(90deg,#fff,#80d2ff);background-clip:text;-webkit-text-fill-color:transparent}.hero .accent{color:var(--accent);-webkit-text-fill-color:var(--accent)}
+.workspace,.pane,.runtime-panel,.community{background:linear-gradient(145deg,#102941,#0e2135);border-color:var(--line)}
+.workspace{border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 15px 40px #0003}
+.primary{background:linear-gradient(90deg,#1879c3,#3cafff);box-shadow:0 6px 18px #1d8ddd55}.primary:hover{filter:brightness(1.12)}
+.ghost,.btn-small,.seg,.task-tabs button,.film{border-color:var(--line)}
+.task-tabs{flex-wrap:wrap}
+.task-tabs button.active,.seg button.active{background:#1c527b;color:#fff;box-shadow:0 0 0 1px #3cafff77}
+.badge.on{color:#83d7ff}.res-empty svg path:last-child{stroke:#3cafff}
+.art-body{background:radial-gradient(circle at center,#173d5e,#0b2034 70%)}
+.res-body{background:#0b2034}.source-caption,.result-toolbar{background:#12304b}
+.extracted-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
+.extracted-card{overflow:hidden;border:1px solid var(--line);border-radius:10px;background:#13314c}
+.extracted-card img{display:block;width:100%;height:180px;object-fit:contain;background:#071625}
+.extracted-card>div{padding:13px}.extracted-card strong{font-size:12px;color:#bde6ff}.extracted-card p{font-size:12px;line-height:1.6;margin:8px 0;color:var(--ink)}
+.extracted-card a{color:#70caff;font-size:11px;text-decoration:underline}
+@media(max-width:720px){.hero{padding:20px 16px;margin-top:12px}.task-tabs button{flex:1 1 calc(50% - 6px)}.extracted-grid{grid-template-columns:1fr}}
