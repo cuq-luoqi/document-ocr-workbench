@@ -321,7 +321,9 @@ def merge_page_to_markdown(layout_result: list) -> str:
     for item in sorted_items:
         native_label = item.get("label", "text")
         mapped_label = _map_label(native_label)
-        if mapped_label in ("image", "abandon"):
+        # A detected figure is omitted unless its caller supplied a saved-image
+        # reference in ``merged``. This also preserves older layout-only input.
+        if mapped_label == "abandon" or (mapped_label == "image" and not item.get("merged")):
             continue
         content = item.get("vlm_merged") or item.get("llm_merged") or item.get("merged", "")
         if not content:

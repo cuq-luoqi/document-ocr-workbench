@@ -31,6 +31,45 @@ Only interface text changes; OCR output retains the document's language.
 - **KIE:** choose fields separated by commas or newlines; leave the field box empty to extract general key information. The result is parsed and displayed as JSON.
 - **VQA:** enter a question about text or content in the selected image. The demo uses the same concise-answer prompt as the MCP service.
 - **PDF:** upload a PDF to preview it and parse its pages in whole-page or region mode. Page rendering and OCR progress are shown in the existing status bar. PDF supports document parsing; use image inputs for KIE and VQA.
+
+## 图片编号与页码（批处理也应遵守）
+
+区域模式保存的图片使用稳定编号，而 HTTP 任务号仅用于区分某一次运行：
+
+```text
+文档 ID = D-{文档文件名主干}-{原始文件 SHA-256 的前 12 位小写十六进制}
+图片 ID = {文档 ID}-P{物理页码至少 4 位}-I{本页图片序号至少 3 位}
+图片文件名 = {图片 ID}.png
+```
+
+例如，`滚动轴承.pdf` 的内容指纹为 `3f667f44bc8f`，第 3 页检测到的第 2 张图片命名为
+`D-滚动轴承-3f667f44bc8f-P0003-I002.png`。只看这个文件名就能确定来源文档、页码和页内序号；
+同名但内容不同的文档会有不同的内容指纹。文件名主干经过 Unicode NFC 规范化，将不适合文件名的字符
+替换为下划线，最多保留 32 个字符；完整的原始文件名另存于图片清单。
+
+- `P0001` 指 PDF 的第一个**物理页面**，与文档内印刷的页码无关；单张图片输入固定为 `P0001`。
+  即使前面有封面或空白页，也不重新编号。超过 9999 页时位数自然增加。
+- `I001` 是该物理页上检测到的第 1 张图片，下一页重新从 `I001` 开始。顺序按照检测框上边界
+  从上到下、同一高度从左到右排列；不是 PDF 内嵌图片对象的顺序。检测结果或模型版本改变时，
+  页内序号可能变化，因此长期引用时应同时保留图片清单中的坐标。
+- 内容指纹计算自**上传或批量读取的原始文件字节**，不是渲染后的 PNG。文件内容或文件名改变，
+  文档 ID 随之改变；相同文件重新运行得到相同编号。
+- 解析后的 `.md` 中使用图片 ID 作为图片标识；同一次运行的 `{任务号}_images.json` 记录原始文件名、
+  文档 ID、各图片 ID、物理页码、页内序号、检测框及保存路径。图片在同目录的 `{任务号}_images/` 下。
+  `{任务号}` 是随机的运行记录号，不属于图片 ID。按图片 ID 在图片文件夹或清单中搜索即可定位。
+- 此规则适用于新生成的区域模式结果。已有的 `page-001-image-001.png` 等旧文件不会自动重命名。
+  当前文件夹批处理使用整页模式，尚不生成图片；以后为批处理接入区域模式时，应复用
+  `postprocess/image_ids.py`，避免另起一套编号。
+
+### 表格中的图片
+
+区域模式先对整张表格做 OCR，再根据原始页面上的表格和图片检测框，把图片对应到单元格。
+对于有清晰网格线的表格，`postprocess/table_images.py` 检测横、竖分隔线，并要求分隔线数量与
+OCR 得到的 HTML 行列数一致。只有图片检测框主要落在一个空单元格中时，才将图片 ID 和图片引用
+写入该单元格。图片清单同时记录从 1 开始的 `table_row`、`table_column`、该行其他单元格的
+`row_text`，以及 `placement_source: ruled_grid`。行号包括表头，例如第一条数据行通常为第 2 行。
+如果网格、合并单元格或 OCR 结果无法可靠对齐，图片仍会保留在表格后面，清单保留原始检测框，
+不会猜测行列位置。
 - **Output length:** open **Settings → Maximum output tokens** and save the value
   before running. The default is 4096; the Demo accepts values from 1 to 16384.
   Page mode uses this limit per page, Region mode per region, and KIE per extraction.

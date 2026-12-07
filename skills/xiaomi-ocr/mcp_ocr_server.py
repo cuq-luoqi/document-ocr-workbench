@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from postprocess.document import finalize_document
 from postprocess.region import merge_page_to_markdown
 from postprocess.otsl import convert_otsl_to_html
+from postprocess.image_ids import document_id as make_document_id, image_id as make_image_id
+from postprocess.table_images import embed_table_figures
 from runtime_monitor import CallMonitor, active_calls, recent_calls, compact_devices, device_display, gpu_placement, status_message, probe_ocr_runtime, reserve_protocol_stdout, write_rpc
 
 OCR_BASE = os.environ.get("XIAOMI_OCR_LOCAL_URL", "http://127.0.0.1:8000/v1").strip().rstrip("/")
@@ -270,12 +272,35 @@ def assemble_regions(regions: list[dict], texts: list[str]) -> str:
         if region.get("task_type") == "table":
             # Match twostage_img2md.store_result: preserve the raw table if
             # conversion fails, then continue assembling the rest of the page.
-            try:
-                text = convert_otsl_to_html(text)
-            except Exception:
-                pass
+            if not text.lstrip().lower().startswith("<table"):
+                try:
+                    text = convert_otsl_to_html(text)
+                except Exception:
+                    pass
         rows.append({**region, "merged": text})
     return merge_page_to_markdown(rows)
+
+
+def _figure_description(region: dict, regions: list[dict], texts: list[str], page: int | None) -> tuple[str, str]:
+    """Describe only observable placement and OCR text already in this page."""
+    box = region["bbox_2d"]
+    center = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+    containers = [(other, text) for other, text in zip(regions, texts)
+                  if other.get("task_type") == "table" and text.strip()
+                  and other["bbox_2d"][0] <= center[0] <= other["bbox_2d"][2]
+                  and other["bbox_2d"][1] <= center[1] <= other["bbox_2d"][3]]
+    placement = "表格内图例" if containers else "文档图片"
+    reference_box = containers[0][0]["bbox_2d"] if containers else box
+    titles = [(other, text.strip()) for other, text in zip(regions, texts)
+              if other.get("label") == "figure_title" and text.strip()
+              and other["bbox_2d"][3] <= reference_box[1] + 30
+              and other["bbox_2d"][2] >= reference_box[0]
+              and other["bbox_2d"][0] <= reference_box[2]]
+    if titles:
+        title = min(titles, key=lambda pair: abs(pair[0]["bbox_2d"][1] - box[1]))[1]
+        title = " ".join(title.split())[:120]
+        return f"{placement}；邻近标题原文：{title}", "figure_title_ocr"
+    return f"第 {page} 页{placement}" if page else placement, "layout_position"
 
 
 def merge_usage(a, b):
@@ -291,13 +316,18 @@ def merge_usage(a, b):
 
 def ocr_image(image_path: str | None = None, image_url: str | None = None,
               image_base64: str | None = None, mode: str = "page", max_tokens: int = MAX_TOKENS,
-              *, monitor=None, page=None, prompt=None, concurrency=None, chat_options=None) -> dict:
+              *, monitor=None, page=None, prompt=None, concurrency=None, chat_options=None,
+              assets_dir: str | None = None, asset_prefix: str = "images",
+              document_id: str | None = None, source_name: str = "image") -> dict:
     if mode not in {"page", "region"}:
         raise RuntimeError("mode must be 'page' or 'region'")
     context = {"page": page} if page is not None else {}
     options = chat_options or {}
     with _stage(monitor, "pipeline", "prepare_image", **context):
-        png = _image_png(_read_bytes(image_path, image_url, image_base64, "image"))
+        source_bytes = _read_bytes(image_path, image_url, image_base64, "image")
+        png = _image_png(source_bytes)
+    if assets_dir and document_id is None:
+        document_id = make_document_id(source_name or Path(image_path or "image").name, source_bytes)
     if mode == "page":
         result = _chat(png, prompt or PROMPTS["document"], max_tokens, monitor=monitor, **options, **context)
         with _stage(monitor, "pipeline", "assemble", **context):
@@ -308,7 +338,8 @@ def ocr_image(image_path: str | None = None, image_url: str | None = None,
     layout_started = time.monotonic()
     regions = _layout_regions(png, monitor=monitor, **context)
     layout_ms = int((time.monotonic() - layout_started) * 1000)
-    regions = [r for r in regions if r.get("task_type") not in {"skip", "abandon"}]
+    regions = [r for r in regions if r.get("task_type") not in {"skip", "abandon"}
+               and (assets_dir or r.get("task_type") != "figure")]
     if not regions:
         if monitor:
             monitor.emit("layout", "fallback", "No usable regions; using whole-page OCR", **context)
@@ -317,22 +348,25 @@ def ocr_image(image_path: str | None = None, image_url: str | None = None,
                 "markdown": finalize_document(result["text"]), "usage": result["usage"],
                 "layout_ms": layout_ms, "region_results": []}
     results, details, usage = [""] * len(regions), [None] * len(regions), {}
+    ocr_indices = [i for i, region in enumerate(regions) if region.get("task_type") != "figure"]
     if monitor:
         monitor.emit("layout", "regions", f"Layout detected {len(regions)} usable regions",
                      total_regions=len(regions), **context)
-        monitor.emit("ocr", "regions", f"Regions completed: 0/{len(regions)}",
-                     completed=0, total=len(regions), **context)
+        monitor.emit("ocr", "regions", f"Regions completed: 0/{len(ocr_indices)}",
+                     completed=0, total=len(ocr_indices), **context)
     def run(i: int):
         region = regions[i]
         task_type = region.get("task_type", "text")
         started = time.monotonic()
+        if task_type == "figure":
+            return i, None, int((time.monotonic() - started) * 1000)
         crop = _crop(image, region["bbox_2d"])
         result = _chat(crop, PROMPTS.get(task_type, PROMPTS["text"]), max_tokens,
                        monitor=monitor, region=i + 1, **options, **context)
         return i, result, int((time.monotonic() - started) * 1000)
-    workers = min(CONCURRENCY, max(1, concurrency or CONCURRENCY), len(regions))
+    workers = min(CONCURRENCY, max(1, concurrency or CONCURRENCY), max(1, len(ocr_indices)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for done, future in enumerate(as_completed([pool.submit(run, i) for i in range(len(regions))]), 1):
+        for done, future in enumerate(as_completed([pool.submit(run, i) for i in ocr_indices]), 1):
             i, result, ms = future.result()
             results[i] = result["text"]
             usage = merge_usage(usage, result["usage"])
@@ -340,12 +374,61 @@ def ocr_image(image_path: str | None = None, image_url: str | None = None,
                           "bucket": regions[i].get("task_type", "text"), "ok": True, "ms": ms,
                           "chars": len(result["text"])}
             if monitor:
-                monitor.emit("ocr", "regions", f"Regions completed: {done}/{len(regions)} "
+                monitor.emit("ocr", "regions", f"Regions completed: {done}/{len(ocr_indices)} "
                              + (f"page={context['page']}" if context else ""),
-                             completed=done, total=len(regions), **context)
+                             completed=done, total=len(ocr_indices), **context)
+    image_assets = []
+    if assets_dir:
+        output_dir = Path(assets_dir)
+        figures = sorted(((i, region) for i, region in enumerate(regions)
+                          if region.get("task_type") == "figure"),
+                         key=lambda pair: (pair[1]["bbox_2d"][1], pair[1]["bbox_2d"][0], pair[0]))
+        if figures:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        for number, (i, region) in enumerate(figures, 1):
+            identifier = make_image_id(document_id, page or 1, number)
+            filename = identifier + ".png"
+            (output_dir / filename).write_bytes(_crop(image, region["bbox_2d"]))
+            description, source_type = _figure_description(region, regions, results, page)
+            marker = f"![{identifier}：{description}]({asset_prefix.rstrip('/')}/{filename})"
+            results[i] = marker
+            image_assets.append({"image_id": identifier, "document_id": document_id,
+                                 "page": page or 1, "index": number, "filename": filename,
+                                 "path": str(output_dir / filename), "description": description,
+                                 "source_type": source_type, "bbox_2d": region["bbox_2d"],
+                                 "label": region["label"]})
+            details[i] = {"image_id": identifier, "bbox": region["bbox_2d"], "label": region["label"],
+                          "bucket": "figure", "ok": True, "ms": 0, "image": filename,
+                          "description": description, "source_type": source_type}
+        for table_index, table_region in enumerate(regions):
+            if table_region.get("task_type") != "table":
+                continue
+            raw_table = results[table_index]
+            try:
+                table_html = raw_table if raw_table.lstrip().lower().startswith("<table") else convert_otsl_to_html(raw_table)
+            except Exception:
+                continue
+            contained = [asset for asset in image_assets
+                         if table_region["bbox_2d"][0] <= (asset["bbox_2d"][0] + asset["bbox_2d"][2]) / 2 <= table_region["bbox_2d"][2]
+                         and table_region["bbox_2d"][1] <= (asset["bbox_2d"][1] + asset["bbox_2d"][3]) / 2 <= table_region["bbox_2d"][3]]
+            updated_table, matches = embed_table_figures(table_html, image, table_region["bbox_2d"],
+                                                          contained, asset_prefix)
+            if not matches:
+                continue
+            results[table_index] = updated_table
+            for asset in contained:
+                match = matches.get(asset["image_id"])
+                if match is None:
+                    continue
+                asset.update(match)
+                figure_index = next(i for i, row in enumerate(details)
+                                    if row and row.get("image_id") == asset["image_id"])
+                details[figure_index].update(match)
+                results[figure_index] = ""
     with _stage(monitor, "pipeline", "assemble", **context):
         return {"mode": "region", "regions": len(regions), "markdown": assemble_regions(regions, results),
-                "region_results": details, "usage": usage, "layout_ms": layout_ms, "concurrency": workers}
+                "region_results": details, "image_assets": image_assets,
+                "usage": usage, "layout_ms": layout_ms, "concurrency": workers}
 
 
 _PDF_LOCK = threading.Lock()
@@ -397,11 +480,15 @@ def _render_pdf(raw: bytes, max_pages: int | None, dpi: int, monitor=None, on_re
 def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
             mode: str = "page", max_pages: int | None = None, dpi: int = 150,
             max_tokens: int = MAX_TOKENS, *, monitor=None, prompt=None, concurrency=None,
-            chat_options=None, on_render=None, on_page=None, keep_partial=False) -> dict:
+            chat_options=None, on_render=None, on_page=None, keep_partial=False,
+            assets_dir: str | None = None, asset_prefix: str = "images",
+            document_id: str | None = None, source_name: str = "document.pdf") -> dict:
     if mode not in {"page", "region"}:
         raise RuntimeError("mode must be 'page' or 'region'")
     with _stage(monitor, "pipeline", "prepare_pdf"):
         raw = _read_bytes(pdf_path, None, pdf_base64, "pdf")
+    if assets_dir and document_id is None:
+        document_id = make_document_id(source_name or Path(pdf_path or "document.pdf").name, raw)
     with _stage(monitor, "pipeline", "render_pdf"):
         pages = _render_pdf(raw, max_pages, dpi, monitor=monitor, on_render=on_render)
     def run(i: int):
@@ -415,7 +502,9 @@ def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
             try:
                 result = ocr_image(image_base64=image_b64, mode=mode,
                                    max_tokens=max_tokens, monitor=monitor, page=i + 1, prompt=prompt,
-                                   concurrency=concurrency, chat_options=chat_options)
+                                   concurrency=concurrency, chat_options=chat_options,
+                                   assets_dir=assets_dir, asset_prefix=asset_prefix,
+                                   document_id=document_id, source_name=source_name)
             except RuntimeError as exc:
                 retry_tokens = min(max_tokens * 2, 16384)
                 if mode != "page" or "output was truncated" not in str(exc) or retry_tokens <= max_tokens:
@@ -426,7 +515,8 @@ def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
                                    max_tokens=retry_tokens, monitor=monitor, page=i + 1, prompt=prompt,
                                    concurrency=concurrency, chat_options=chat_options)
             return i, {"ok": True, "text": result["markdown"], "usage": result.get("usage", {}),
-                       "ms": int((time.monotonic() - started) * 1000), "error": ""}
+                       "ms": int((time.monotonic() - started) * 1000), "error": "",
+                       "image_assets": result.get("image_assets", [])}
         except Exception as exc:
             if not keep_partial:
                 raise
@@ -449,6 +539,8 @@ def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
         body = "\n\n---\n\n".join(f"<!-- page {i+1} -->\n\n{result['text']}" for i, result in enumerate(outputs))
     failed = sum(not result["ok"] for result in outputs)
     return {"pages": len(pages), "mode": mode, "markdown": body, "usage": usage,
+            "document_id": document_id,
+            "image_assets": [asset for row in outputs for asset in row.get("image_assets", [])],
             "blank_pages": sum(page is None for page in pages),
             "failed_pages": failed, "warning": "One or more PDF pages failed; partial output is retained." if failed else ""}
 
@@ -513,14 +605,18 @@ def _run_tool(name, args, monitor, on_render=None, on_page=None):
         params = {k: args.get(k) for k in ("image_path", "image_url", "image_base64")}
         if name == "ocr_image":
             return ocr_image(**params, mode=args.get("mode", "page"), max_tokens=int(args.get("max_tokens", MAX_TOKENS)),
-                             prompt=args.get("prompt"), concurrency=args.get("concurrency"), monitor=monitor, chat_options=options)
+                             prompt=args.get("prompt"), concurrency=args.get("concurrency"), monitor=monitor, chat_options=options,
+                             assets_dir=args.get("assets_dir"), asset_prefix=args.get("asset_prefix", "images"),
+                             document_id=args.get("document_id"), source_name=args.get("source_name", "image"))
         if name == "kie_image":
             return kie_image(**params, fields=args.get("fields"), max_tokens=int(args.get("max_tokens", MAX_TOKENS)), monitor=monitor, chat_options=options)
         return vqa_image(**params, question=args.get("question", ""), monitor=monitor, chat_options=options)
     return ocr_pdf(pdf_path=args.get("pdf_path"), pdf_base64=args.get("pdf_base64"), mode=args.get("mode", "page"),
                    max_pages=args.get("max_pages"), dpi=int(args.get("dpi", 150)), max_tokens=int(args.get("max_tokens", MAX_TOKENS)),
                    prompt=args.get("prompt"), concurrency=args.get("concurrency"), monitor=monitor, chat_options=options,
-                   on_render=on_render, on_page=on_page, keep_partial=args.get("keep_partial", False))
+                   on_render=on_render, on_page=on_page, keep_partial=args.get("keep_partial", False),
+                   assets_dir=args.get("assets_dir"), asset_prefix=args.get("asset_prefix", "images"),
+                   document_id=args.get("document_id"), source_name=args.get("source_name", "document.pdf"))
 
 
 def execute_tool(name, args, notify=None, observe=None, cancelled=None, on_render=None, on_page=None):

@@ -1,9 +1,3 @@
-"""Opt-in Qwen3.5 Ollama transport, shared by the demo and MCP.
-
-Use a verified Xiaomi-OCR-0 BF16 model. This path uses raw generation to
-preserve the checkpoint's non-thinking prompt and Markdown whitespace.
-It does not claim bitwise numerical equivalence between inference engines.
-"""
 from __future__ import annotations
 
 import base64

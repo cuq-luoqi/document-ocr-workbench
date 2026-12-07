@@ -41,7 +41,8 @@ LABEL_TASK_MAPPING = {
     ],
     "table": ["table"],
     "formula": ["display_formula", "inline_formula"],
-    "skip": ["chart", "image", "footer_image", "header_image"],
+    "figure": ["chart", "image"],
+    "skip": ["footer_image", "header_image"],
     "abandon": [],
 }
 

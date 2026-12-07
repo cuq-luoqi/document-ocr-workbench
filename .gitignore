@@ -7,6 +7,8 @@ __pycache__/
 # Downloaded models and generated demo outputs
 models/
 demo/out/
+.runtime_cache/
+.runtime_home/
 
 # Generated evaluation reports
 evaluate_report.json

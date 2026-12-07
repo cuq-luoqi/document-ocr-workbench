@@ -29,8 +29,41 @@ html[data-theme="light"] .extracted-card{background:#f5fbff}
 .res-body{background:#0b2034}.source-caption,.result-toolbar{background:#12304b}
 .extracted-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
 .save-location{margin:0 0 14px;color:var(--ink2);font-size:12px;overflow-wrap:anywhere}.save-location code{color:var(--accent)}
+.batch-section{margin:28px 0;padding:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel-solid)}
+.batch-controls{display:flex;align-items:center;gap:12px;margin:16px 0}.batch-controls label{font-size:12px;white-space:nowrap}.batch-controls input{flex:1;min-width:0;padding:10px 12px;background:var(--bg2);border:1px solid var(--line2);border-radius:7px}.batch-controls .primary{white-space:nowrap}
+.batch-tip,#batchStatus{font-size:12px;color:var(--ink2);overflow-wrap:anywhere}#batchStatus{margin-top:12px;white-space:pre-line}
+@media(max-width:720px){.batch-controls{align-items:stretch;flex-direction:column}}
 .extracted-card{overflow:hidden;border:1px solid var(--line);border-radius:10px;background:#13314c}
 .extracted-card img{display:block;width:100%;height:180px;object-fit:contain;background:#071625}
+.saved-figure{margin:16px 0;padding:12px;border:1px solid rgba(125,170,195,.3);border-radius:10px;text-align:center}
+.saved-figure img{display:block;max-width:100%;max-height:360px;margin:auto;object-fit:contain}
+.saved-figure figcaption{margin-top:8px;font-size:.9em;opacity:.8}
+#resText td img{display:block;max-width:160px;max-height:180px;margin:6px auto 0;object-fit:contain}
+#resText td code{font-size:.8em;overflow-wrap:anywhere}
 .extracted-card>div{padding:13px}.extracted-card strong{font-size:12px;color:#bde6ff}.extracted-card p{font-size:12px;line-height:1.6;margin:8px 0;color:var(--ink)}
 .extracted-card a{color:#70caff;font-size:11px;text-decoration:underline}
 @media(max-width:720px){.hero{padding:20px 16px;margin-top:12px}.task-tabs button{flex:1 1 calc(50% - 6px)}.extracted-grid{grid-template-columns:1fr}}
+
+/* Readable type scale across the original compact workbench. */
+:root{--stage-h:540px}
+body{font-size:15px;line-height:1.65}
+.brand b{font-size:19px}.conn,.ghost,.btn-small,.source-link{font-size:14px}
+.hero .eyebrow,.community .eyebrow{font-size:12px}.hero h1{font-size:clamp(30px,3.2vw,44px)}.hero p,.model-note{font-size:15px}
+.task-tabs button,.primary,.task-input,.task-input input,.task-input textarea,.prompt-details summary,.task-note{font-size:15px}
+.task-input small,.prompt-details summary span{font-size:13px}
+.pane-hd{min-height:58px;height:auto;padding-top:8px;padding-bottom:8px}.pane-title{font-size:15px}.step,.badge,.seg button{font-size:13px}
+.source-caption,.result-toolbar{min-height:44px;height:auto;font-size:13px}#stageTitle,#stageHint,.format-note{font-size:13px}
+.click-hint,.pill,.art-foot,.result-foot,.res-empty p,.res-empty .empty-tags{font-size:13px}.res-empty h2{font-size:19px}
+.res-body,.res-body .markdown,.res-body .source-view{font-size:15px;line-height:1.75}
+.runtime-panel,.runtime-details>summary,#runtimeStage,#runtimeCountLabel,#runtimeElapsed,.runtime-foot,.runtime-devices strong,#runtimeContext,.runtime-popover,#runtimeEvidence{font-size:12px}
+.runtime-line{height:auto;min-height:30px}.runtime-foot{height:auto;min-height:22px}.runtime-popover{max-height:360px}
+.section-heading h2,.batch-section h2{font-size:20px}.section-heading span,.batch-controls label,.batch-tip,#batchStatus,.save-location{font-size:14px}
+.batch-controls input,.batch-controls .primary{font-size:15px}.extracted-card strong,.extracted-card p,.extracted-card a{font-size:14px}
+.footer,.film .cap,.film-upload .sub{font-size:13px}
+@media(max-width:720px){
+  :root{--stage-h:auto}
+  .pane{height:450px}.task-tabs button{font-size:14px}
+  .pane-title,#runtimeStage{font-size:13px}.source-caption,.result-toolbar{gap:8px}
+  #stageTitle,#stageHint{font-size:12px}
+  .runtime-panel,.runtime-foot,.runtime-devices strong{font-size:11px}
+}

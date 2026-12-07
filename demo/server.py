@@ -26,12 +26,16 @@ import urllib.request
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from batch import start as start_batch, status as batch_status
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent))
+from postprocess.image_ids import document_id as make_document_id, valid_image_filename
 STATIC = ROOT / "static"
 SAMPLES = ROOT / "samples"
 EXAMPLE_PICS = ROOT.parent / "example_pics"
 BOOK_TMP = ROOT / "out" / "books"
+BATCH_ROOT = ROOT / "out" / "batches"
 
 CAPTION_RE = re.compile(r"^(?:图(?:片|表)?\s*\w[\w.－-]*|(?:fig(?:ure)?|image)\.?\s*\w[\w.－-]*)\s*[:：.、-]?\s*\S+", re.IGNORECASE)
 
@@ -92,7 +96,7 @@ def validate_request(req):
     if not isinstance(req, dict):
         raise ValueError("request body must be a JSON object")
     for key in ("task", "prompt", "fields", "question", "mode", "image_base64",
-                "image_mime", "pdf_base64", "pdf_name", "sample"):
+                "image_mime", "image_name", "pdf_base64", "pdf_name", "sample", "folder_path"):
         if key in req and not isinstance(req[key], str):
             raise ValueError(f"{key} must be a string")
     for key, low, high in (("max_tokens", 1, 16384), ("concurrency", 1, 32),
@@ -182,19 +186,20 @@ def demo_result(outcome):
         content = json.dumps(result["json"] if result.get("json") is not None else result, ensure_ascii=False, indent=2)
     return {"content": content, "model": LOCAL_MODEL, "usage": result.get("usage", {}),
             "latency_ms": monitor["elapsed_ms"], "monitor": monitor,
-            "regions": result.get("region_results", []), "layout_ms": result.get("layout_ms", 0),
+            "regions": result.get("region_results", []), "image_assets": result.get("image_assets", []),
+            "layout_ms": result.get("layout_ms", 0),
             "concurrency": result.get("concurrency", mcp_pipeline().CONCURRENCY),
             "pages": result.get("pages"), "blank_pages": result.get("blank_pages", 0), "warning": result.get("warning", "")}
 
 
-def run_book_job(jid, pdf_path, max_tokens, max_pages, dpi, concurrency, prompt, mode):
+def run_book_job(jid, pdf_path, source_name, max_tokens, max_pages, dpi, concurrency, prompt, mode):
     try:
-        _run_book_job(jid, pdf_path, max_tokens, max_pages, dpi, concurrency, prompt, mode)
+        _run_book_job(jid, pdf_path, source_name, max_tokens, max_pages, dpi, concurrency, prompt, mode)
     except Exception as exc:
         job_update(jid, status="error", error=str(exc))
 
 
-def _run_book_job(jid, pdf_path, max_tokens, max_pages, dpi, concurrency, prompt, mode):
+def _run_book_job(jid, pdf_path, source_name, max_tokens, max_pages, dpi, concurrency, prompt, mode):
     pages_dir = BOOK_TMP / jid / "pages"
     pages_dir.mkdir(parents=True, exist_ok=True)
     job_update(jid, pages_dir=str(pages_dir), status="running", page_log=[])
@@ -221,6 +226,11 @@ def _run_book_job(jid, pdf_path, max_tokens, max_pages, dpi, concurrency, prompt
     args = {"pdf_path": str(pdf_path), "max_tokens": max_tokens, "max_pages": max_pages, "dpi": dpi,
             "concurrency": concurrency, "prompt": prompt, "mode": mode, "keep_partial": True,
             "model_url": LOCAL_MODEL_URL, "model": LOCAL_MODEL}
+    if mode == "region":
+        doc_id = make_document_id(source_name, pdf_path.read_bytes())
+        args.update(assets_dir=str(BOOK_TMP / f"{jid}_images"), asset_prefix=f"{jid}_images",
+                    document_id=doc_id, source_name=source_name)
+        job_update(jid, document_id=doc_id)
     outcome = mcp_pipeline().execute_tool("ocr_pdf", args, observe=observe,
                                          cancelled=lambda: (job_get(jid) or {}).get("cancel", False),
                                          on_render=on_render, on_page=on_page)
@@ -230,6 +240,10 @@ def _run_book_job(jid, pdf_path, max_tokens, max_pages, dpi, concurrency, prompt
         result = demo_result(outcome)
         out_path = BOOK_TMP / f"{jid}.md"
         out_path.write_text(result["content"], encoding="utf-8")
+        if mode == "region":
+            (BOOK_TMP / f"{jid}_images.json").write_text(
+                json.dumps({"document_id": doc_id, "source_name": source_name,
+                            "images": result["image_assets"]}, ensure_ascii=False, indent=2), encoding="utf-8")
         job_update(jid, status="error" if result["warning"] else "done", error=result["warning"],
                    markdown=result["content"], result_path=str(out_path), usage=result["usage"],
                    elapsed_ms=result["latency_ms"], monitor=result["monitor"])
@@ -255,6 +269,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, health)
         if path == "/api/runtime":
             return self._json(200, mcp_pipeline().runtime_status(LOCAL_MODEL_URL, LOCAL_MODEL, verbose=True))
+        if path.startswith("/api/batch/"):
+            result = batch_status(path.rsplit("/", 1)[-1], BATCH_ROOT)
+            return self._json(200, result) if result else self._json(404, {"error": "批处理任务不存在"})
         if path in ("/", "/index.html"):
             self.path = "/index.html"
             return super().do_GET()
@@ -271,6 +288,8 @@ class Handler(SimpleHTTPRequestHandler):
             if len(parts) >= 5 and parts[3] == "page":
                 return self._book_page(parts[2], parts[4])
             return self._book_status(path)
+        if path.startswith("/api/asset/"):
+            return self._serve_asset(path)
         return super().do_GET()
 
     def _serve_samples(self):
@@ -324,7 +343,26 @@ class Handler(SimpleHTTPRequestHandler):
             "markdown": md,
             "chars": len(md),
             "elapsed_ms": job.get("elapsed_ms"),
+            "asset_prefix": f"{jid}_images", "asset_base": f"/api/asset/{jid}",
         })
+
+    def _serve_asset(self, path: str):
+        parts = path.split("/")
+        if len(parts) != 5 or parts[:3] != ["", "api", "asset"]:
+            return self.send_error(404)
+        _, _, _, jid, encoded_filename = parts
+        filename = urllib.parse.unquote(encoded_filename)
+        if not re.fullmatch(r"[0-9a-f]{12}", jid) or not (valid_image_filename(filename) or re.fullmatch(r"page-\d{3}-image-\d{3}\.png", filename)):
+            return self.send_error(400)
+        fp = BOOK_TMP / f"{jid}_images" / filename
+        if not fp.is_file():
+            return self.send_error(404)
+        data = fp.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _book_page(self, jid: str, page_s: str):
         job = job_get(jid)
@@ -368,6 +406,16 @@ class Handler(SimpleHTTPRequestHandler):
             return self._handle_book_start()
         if path == "/api/pdf/images":
             return self._handle_pdf_images()
+        if path == "/api/batch":
+            req = self._read_json()
+            if req is None:
+                return
+            try:
+                result = start_batch(req.get("folder_path", ""), BATCH_ROOT, LOCAL_MODEL_URL, LOCAL_MODEL,
+                                     req.get("max_tokens", 4096), mcp_pipeline().execute_tool)
+                return self._json(200, result)
+            except Exception as exc:
+                return self._json(400, {"error": str(exc)})
         if path.startswith("/api/book/") and path.endswith("/cancel"):
             jid = path.split("/")[-2]
             if not job_get(jid):
@@ -422,9 +470,33 @@ class Handler(SimpleHTTPRequestHandler):
             name, args = demo_arguments(req, mode)
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})
+        asset_id = uuid.uuid4().hex[:12] if mode == "region" and name == "ocr_image" else None
+        if asset_id:
+            try:
+                source_bytes = base64.b64decode(req["image_base64"].split(",", 1)[-1], validate=True)
+            except (ValueError, base64.binascii.Error) as exc:
+                return self._json(400, {"error": f"invalid image base64: {exc}"})
+            source_name = req.get("image_name") or "image"
+            doc_id = make_document_id(source_name, source_bytes)
+            args.update(assets_dir=str(BOOK_TMP / f"{asset_id}_images"),
+                        asset_prefix=f"{asset_id}_images", document_id=doc_id,
+                        source_name=source_name)
+        def finish(outcome):
+            result = demo_result(outcome)
+            if asset_id and outcome["ok"]:
+                BOOK_TMP.mkdir(parents=True, exist_ok=True)
+                result_path = BOOK_TMP / f"{asset_id}.md"
+                result_path.write_text(result["content"], encoding="utf-8")
+                (BOOK_TMP / f"{asset_id}_images.json").write_text(
+                    json.dumps({"document_id": doc_id, "source_name": source_name,
+                                "images": result["image_assets"]}, ensure_ascii=False, indent=2), encoding="utf-8")
+                result.update(save_dir=str(BOOK_TMP), result_path=str(result_path),
+                              document_id=doc_id, asset_prefix=f"{asset_id}_images",
+                              asset_base=f"/api/asset/{asset_id}")
+            return result
         if not stream:
             outcome = mcp_pipeline().execute_tool(name, args)
-            return self._json(200 if outcome["ok"] else 502, demo_result(outcome))
+            return self._json(200 if outcome["ok"] else 502, finish(outcome))
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -464,7 +536,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if state and not finished.is_set():
                     send("progress", state)
                 if finished.is_set():
-                    result = demo_result(outcome)
+                    result = finish(outcome)
                     if result.get("monitor"):
                         send("progress", result["monitor"])
                     send("done" if outcome["ok"] else "error", result)
@@ -537,7 +609,7 @@ class Handler(SimpleHTTPRequestHandler):
         )
         th = threading.Thread(
             target=run_book_job,
-            args=(jid, pdf_path, max_tokens, max_pages, dpi, concurrency, prompt, mode),
+            args=(jid, pdf_path, pdf_name, max_tokens, max_pages, dpi, concurrency, prompt, mode),
             daemon=True,
         )
         th.start()

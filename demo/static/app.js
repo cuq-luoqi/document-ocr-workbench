@@ -534,12 +534,17 @@ function sanitizeLatex(t) {
 function sanitizeTable(html) {
   const template = document.createElement("template");
   template.innerHTML = html;
-  const allowed = new Set(["TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD", "CAPTION", "BR", "B", "STRONG", "EM", "I", "SUB", "SUP"]);
+  const allowed = new Set(["TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD", "CAPTION", "BR", "B", "STRONG", "EM", "I", "SUB", "SUP", "CODE", "IMG"]);
   function clean(node) {
     if (node.nodeType === 3) return escapeHtml(node.textContent);
     if (node.nodeType !== 1) return "";
     if (!allowed.has(node.tagName)) return escapeHtml(node.textContent);
     const tag = node.tagName.toLowerCase();
+    if (tag === "img") {
+      const src = node.getAttribute("src") || "";
+      if (!/^\/api\/asset\/[0-9a-f]{12}\/D-[A-Za-z0-9%._-]+-[0-9a-f]{12}-P\d{4,}-I\d{3,}\.png$/.test(src)) return "";
+      return '<img src="' + src + '" alt="' + escapeHtml(node.getAttribute("alt") || "") + '" loading="lazy">';
+    }
     let attrs = "";
     if (tag === "td" || tag === "th") ["colspan", "rowspan"].forEach(key => {
       const value = node.getAttribute(key);
@@ -663,6 +668,14 @@ function renderMarkdown(md) {
     } else if (inTable) flushTable();
 
     if (!line.trim()) { flushList(); i++; continue; }
+    const savedImage = line.match(/^!\[([^\]\n]{0,240})\]\((\/api\/asset\/[0-9a-f]{12}\/(?:D-[A-Za-z0-9%._-]+-[0-9a-f]{12}-P\d{4,}-I\d{3,}|page-\d{3}-image-\d{3})\.png)\)$/);
+    if (savedImage) {
+      flushList();
+      const caption = escapeHtml(savedImage[1]);
+      const url = savedImage[2];
+      out.push('<figure class="saved-figure"><a href="' + url + '" download><img src="' + url + '" alt="' + caption + '" loading="lazy"></a><figcaption>' + caption + '</figcaption></figure>');
+      i++; continue;
+    }
 
     const h = line.match(/^(#{1,6})\s+(.*)$/);
     if (h) {
@@ -909,8 +922,10 @@ const LIVE_PROMPT =
 /** The browser receives shared monitoring snapshots and one final result. */
 async function runImageOcr(dataUrl, prompt, task, mode) {
   const c = cfg();
+  const activeItem = itemById(state.activeId);
   const body = {
     image_base64: dataUrl, prompt: prompt || LIVE_PROMPT, task: task || "document",
+    image_name: (state.custom && state.custom.name) || (activeItem && activeItem.image.split("/").pop()) || "image",
     fields: $("kieFields").value || "", question: $("vqaQuestion").value || "",
     max_tokens: task === "vqa" ? 1024 : Math.max(1, Math.min(16384, c.max_tokens || 4096)),
   };
@@ -1007,7 +1022,18 @@ async function runPdfParse(file) {
   const raw = await rawRes.json();
   if (!rawRes.ok || raw.error) throw new Error(raw.error || "读取解析结果失败");
   return { content: raw.markdown || "", latency_ms: raw.elapsed_ms || status.elapsed_ms || 0,
-    usage: status.usage || {}, model: status.model || "本地视觉模型", pages: status.total || 0, warning: status.status !== "done" ? (status.error || "部分页面未完成") : "" };
+    usage: status.usage || {}, model: status.model || "本地视觉模型", pages: status.total || 0,
+    asset_prefix: raw.asset_prefix, asset_base: raw.asset_base,
+    warning: status.status !== "done" ? (status.error || "部分页面未完成") : "" };
+}
+
+function markdownWithSavedImages(data) {
+  const source = data.content || "";
+  if (!data.asset_prefix || !data.asset_base) return source;
+  const markdown = source.replaceAll(new RegExp("\\(" + data.asset_prefix + "/([^)]*\\.png)\\)", "g"),
+    (_, filename) => "(" + data.asset_base + "/" + encodeURIComponent(filename) + ")");
+  return markdown.replaceAll(new RegExp('src="' + data.asset_prefix + '/([^"\\n]*\\.png)"', "g"),
+    (_, filename) => 'src="' + data.asset_base + '/' + encodeURIComponent(filename) + '"');
 }
 
 function renderExtractedImages(images, saveDir) {
@@ -1080,7 +1106,7 @@ $("srcPane").onclick = async function () {
       el.classList.add("markdown");
       recordResult(data.content, data);
       if (data.warning) showError("部分 PDF 页面失败，已保留可下载的结果：{error}", {error: data.warning});
-      el.innerHTML = renderMarkdown(normalizeOcrOutput(data.content));
+      el.innerHTML = renderMarkdown(normalizeOcrOutput(markdownWithSavedImages(data)));
       uiText("pillLat", () => "LATENCY " + ((data.latency_ms || 0) / 1000).toFixed(2) + "s");
       uiText("pillTok", () => "TOKENS " + ((data.usage && data.usage.completion_tokens) || "—"));
       uiText("pillModeText", () => t("PDF · {count} 页", {count: data.pages})); setLed("on");
@@ -1097,7 +1123,7 @@ $("srcPane").onclick = async function () {
       el.classList.remove("typing");
       el.classList.add("markdown");
       recordResult(data.content, data);
-      el.innerHTML = renderMarkdown(data.content || "");
+      el.innerHTML = renderMarkdown(markdownWithSavedImages(data));
       uiText("pillLat", () => "LATENCY " + ((data.latency_ms || 0) / 1000).toFixed(2) + "s");
       uiText("pillTok", () => "TOKENS " + ((data.usage && data.usage.completion_tokens) || "—"));
       uiText("pillModeText", () => t("REGION · " + okN + "/" + count));
@@ -1402,3 +1428,54 @@ document.addEventListener("languagechange", () => {
   if (item && !state.custom) $("stageImg").alt = t(item.title);
   else if (state.custom) $("stageImg").alt = state.custom.name;
 });
+
+/* Local folder OCR. The checkpoint is stored by the server after every file. */
+let batchPoll = null;
+let batchBusy = false;
+function showBatchStatus(job) {
+  const lines = [`${job.status} · ${job.completed}/${job.total} 已完成 · ${job.failed} 失败`];
+  if (job.current) lines.push(`正在处理：${job.current}`);
+  if (job.output_dir) lines.push(`保存位置：${job.output_dir}`);
+  (job.errors || []).forEach(item => lines.push(`失败：${item.file} — ${item.error}`));
+  $("batchStatus").textContent = lines.join("\n");
+  $("btnBatch").textContent = job.status === "running" ? "运行中…" : "开始 / 继续";
+}
+async function pollBatch(id) {
+  const response = await fetch("/api/batch/" + encodeURIComponent(id));
+  if (!response.ok) throw new Error("无法读取批处理进度");
+  const job = await response.json();
+  showBatchStatus(job);
+  if (job.status !== "running" && batchPoll) { clearInterval(batchPoll); batchPoll = null; }
+  return job;
+}
+function watchBatch(id) {
+  if (batchPoll) clearInterval(batchPoll);
+  pollBatch(id).catch(error => { $("batchStatus").textContent = error.message; });
+  batchPoll = setInterval(() => pollBatch(id).catch(error => {
+    $("batchStatus").textContent = error.message;
+    clearInterval(batchPoll); batchPoll = null;
+  }), 1500);
+}
+$("btnBatch").onclick = async function () {
+  if (batchBusy) return;
+  const folder = $("batchFolder").value.trim();
+  if (!folder) { $("batchStatus").textContent = "请填写本机文件夹路径。"; return; }
+  batchBusy = true;
+  this.disabled = true;
+  try {
+    const response = await fetch("/api/batch", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({folder_path: folder, max_tokens: cfg().max_tokens})});
+    const job = await response.json();
+    if (!response.ok) throw new Error(job.error || "无法启动文件夹识别");
+    localStorage.setItem("document_batch_folder", folder);
+    localStorage.setItem("document_batch_id", job.id);
+    showBatchStatus(job);
+    watchBatch(job.id);
+  } catch (error) { $("batchStatus").textContent = error.message; }
+  finally { batchBusy = false; this.disabled = false; }
+};
+$("batchFolder").value = localStorage.getItem("document_batch_folder") || "";
+const previousBatch = localStorage.getItem("document_batch_id");
+if (previousBatch) pollBatch(previousBatch).then(job => {
+  if (job.status === "running") watchBatch(previousBatch);
+}).catch(() => {});
