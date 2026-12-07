@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Xiaomi-OCR-0 MCP service.
+"""Local document OCR MCP service.
 
 Inference is served by a local SGLang or vLLM process. This MCP process owns image
 normalization, optional PP-DocLayoutV3 region detection/cropping, concurrent OCR,
@@ -23,7 +23,7 @@ from contextlib import closing, nullcontext
 from pathlib import Path
 
 # A standalone Skill installation must point at a complete repository checkout.
-REPO_ROOT = Path(os.environ.get("XIAOMI_OCR_REPO", Path(__file__).resolve().parents[2])).expanduser()
+REPO_ROOT = Path(os.environ.get("DOC_OCR_REPO", Path(__file__).resolve().parents[2])).expanduser()
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from postprocess.document import finalize_document
@@ -33,12 +33,12 @@ from postprocess.image_ids import document_id as make_document_id, image_id as m
 from postprocess.table_images import embed_table_figures
 from runtime_monitor import CallMonitor, active_calls, recent_calls, compact_devices, device_display, gpu_placement, status_message, probe_ocr_runtime, reserve_protocol_stdout, write_rpc
 
-OCR_BASE = os.environ.get("XIAOMI_OCR_LOCAL_URL", "http://127.0.0.1:8000/v1").strip().rstrip("/")
-OCR_MODEL = os.environ.get("XIAOMI_OCR_MODEL", "SeerRay-Lab/Xiaomi-OCR-0").strip()
-OCR_BACKEND = os.environ.get("XIAOMI_OCR_BACKEND", "openai").strip().lower()
-MAX_TOKENS = int(os.environ.get("XIAOMI_OCR_MAX_TOKENS", "4096"))
-CONCURRENCY = max(1, min(int(os.environ.get("XIAOMI_OCR_CONCURRENCY", "4")), 32))
-LAYOUT_THRESHOLD = float(os.environ.get("XIAOMI_OCR_LAYOUT_THRESHOLD", "0.3"))
+OCR_BASE = os.environ.get("DOC_OCR_LOCAL_URL", "http://127.0.0.1:8000/v1").strip().rstrip("/")
+OCR_MODEL = os.environ.get("DOC_OCR_MODEL", "SeerRay-Lab/Xiaomi-OCR-0").strip()
+OCR_BACKEND = os.environ.get("DOC_OCR_BACKEND", "openai").strip().lower()
+MAX_TOKENS = int(os.environ.get("DOC_OCR_MAX_TOKENS", "4096"))
+CONCURRENCY = max(1, min(int(os.environ.get("DOC_OCR_CONCURRENCY", "4")), 32))
+LAYOUT_THRESHOLD = float(os.environ.get("DOC_OCR_LAYOUT_THRESHOLD", "0.3"))
 
 PROMPTS = {
     "document": (
@@ -95,7 +95,7 @@ def layout_runtime_status(refresh=False):
                     source = "PaddleX predictor." + name
                     break
     info = {"model": "PP-DocLayoutV3", "pid": os.getpid(), "loaded": model is not None,
-            "requested_device": os.environ.get("XIAOMI_OCR_LAYOUT_DEVICE") or "auto",
+            "requested_device": os.environ.get("DOC_OCR_LAYOUT_DEVICE") or "auto",
             "device": str(device) if device is not None else "unknown",
             "source": source,
             "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
@@ -125,7 +125,7 @@ def _local_url(base: str | None = None) -> str:
     base = (base or OCR_BASE).rstrip("/")
     parsed = urllib.parse.urlparse(base)
     if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        raise RuntimeError("XIAOMI_OCR_LOCAL_URL must point to a local http://127.0.0.1 inference server")
+        raise RuntimeError("DOC_OCR_LOCAL_URL must point to a local http://127.0.0.1 inference server")
     return base
 
 
@@ -170,7 +170,7 @@ def _chat(image: bytes, prompt: str, max_tokens: int, *, model_url: str | None =
                 return complete(image, prompt, max_tokens, base_url=_local_url(model_url),
                                 model=model or OCR_MODEL, temperature=temperature)
             if OCR_BACKEND not in {"openai", "vllm", "sglang"}:
-                raise RuntimeError(f"Unsupported XIAOMI_OCR_BACKEND: {OCR_BACKEND}")
+                raise RuntimeError(f"Unsupported DOC_OCR_BACKEND: {OCR_BACKEND}")
             data = _http_json(url, payload)
     finally:
         _INFERENCE_SLOTS.release()
@@ -234,10 +234,10 @@ def _layout_regions(png: bytes, monitor=None, **context) -> list[dict]:
     try:
         if _LAYOUT_MODEL is None:
             options = {"threshold": LAYOUT_THRESHOLD}
-            if os.environ.get("XIAOMI_OCR_LAYOUT_MODEL_DIR"):
-                options["model_dir"] = os.environ["XIAOMI_OCR_LAYOUT_MODEL_DIR"]
-            if os.environ.get("XIAOMI_OCR_LAYOUT_DEVICE"):
-                options["device"] = os.environ["XIAOMI_OCR_LAYOUT_DEVICE"]
+            if os.environ.get("DOC_OCR_LAYOUT_MODEL_DIR"):
+                options["model_dir"] = os.environ["DOC_OCR_LAYOUT_MODEL_DIR"]
+            if os.environ.get("DOC_OCR_LAYOUT_DEVICE"):
+                options["device"] = os.environ["DOC_OCR_LAYOUT_DEVICE"]
             with _stage(monitor, "layout", "load", **context):
                 _LAYOUT_MODEL = pdx.create_model("PP-DocLayoutV3", **options)
         if monitor:
@@ -658,7 +658,7 @@ def _tool_call(name: str, args: dict, notify=None) -> dict:
     else:
         response = {"content": [{"type": "text", "text": "ERROR: " + outcome["error"]}], "isError": True}
     if "monitor" in outcome:
-        response["_meta"] = {"xiaomi_ocr": outcome["monitor"]}
+        response["_meta"] = {"document_ocr": outcome["monitor"]}
         response["content"].append({"type": "text", "text": "Runtime: " + status_message(outcome["monitor"]["summary"])})
     return response
 
@@ -695,7 +695,7 @@ def main() -> None:
                 write_rpc({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "params must be an object"}})
                 continue
             if method == "initialize":
-                result = {"protocolVersion": params.get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": "xiaomi-ocr", "version": "0.3.0"}}
+                result = {"protocolVersion": params.get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": "document-ocr", "version": "0.3.0"}}
             elif method == "ping": result = {}
             elif method == "tools/list": result = {"tools": TOOLS}
             elif method == "tools/call":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Xiaomi-OCR-0 Demo — local model-backed web app and static server.
+"""Document workbench — local model-backed web app and static server.
 
 Uses the repository requirements and optional PaddleX for region detection.
 Run:
@@ -26,14 +26,14 @@ import urllib.request
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from batch import start as start_batch, status as batch_status
-
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
+from batch import start as start_batch, status as batch_status
+from image_descriptions import (describe_manifest, DEFAULT_MODEL as CAPTION_MODEL,
+                                OLLAMA_URL as CAPTION_URL, PROMPT_VERSION as CAPTION_PROMPT_VERSION)
+
 from postprocess.image_ids import document_id as make_document_id, valid_image_filename
 STATIC = ROOT / "static"
-SAMPLES = ROOT / "samples"
-EXAMPLE_PICS = ROOT.parent / "example_pics"
 BOOK_TMP = ROOT / "out" / "books"
 BATCH_ROOT = ROOT / "out" / "batches"
 
@@ -64,8 +64,8 @@ def image_context(textpage, bounds, page_size):
 
 MAX_BODY = 80 * 1024 * 1024  # 80 MB (PDF books)
 
-LOCAL_MODEL_URL = os.environ.get("XIAOMI_OCR_LOCAL_URL", "http://127.0.0.1:8000/v1").strip()
-LOCAL_MODEL = os.environ.get("XIAOMI_OCR_MODEL", "SeerRay-Lab/Xiaomi-OCR-0").strip()
+LOCAL_MODEL_URL = os.environ.get("DOC_OCR_LOCAL_URL", "http://127.0.0.1:8000/v1").strip()
+LOCAL_MODEL = os.environ.get("DOC_OCR_MODEL", "SeerRay-Lab/Xiaomi-OCR-0").strip()
 
 _MCP_MODULE = None
 _MCP_LOCK = threading.Lock()
@@ -81,10 +81,10 @@ def mcp_pipeline():
 def _load_mcp_pipeline():
     global _MCP_MODULE
     if _MCP_MODULE is None:
-        source = ROOT.parent / "skills" / "xiaomi-ocr" / "mcp_ocr_server.py"
-        spec = importlib.util.spec_from_file_location("xiaomi_ocr_mcp_pipeline", source)
+        source = ROOT.parent / "skills" / "document-ocr" / "mcp_ocr_server.py"
+        spec = importlib.util.spec_from_file_location("document_ocr_mcp_pipeline", source)
         if spec is None or spec.loader is None:
-            raise RuntimeError("Could not load the shared Xiaomi OCR MCP pipeline")
+            raise RuntimeError("Could not load the shared document OCR MCP pipeline")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         _MCP_MODULE = module
@@ -96,7 +96,7 @@ def validate_request(req):
     if not isinstance(req, dict):
         raise ValueError("request body must be a JSON object")
     for key in ("task", "prompt", "fields", "question", "mode", "image_base64",
-                "image_mime", "image_name", "pdf_base64", "pdf_name", "sample", "folder_path"):
+                "image_mime", "image_name", "pdf_base64", "pdf_name", "folder_path"):
         if key in req and not isinstance(req[key], str):
             raise ValueError(f"{key} must be a string")
     for key, low, high in (("max_tokens", 1, 16384), ("concurrency", 1, 32),
@@ -143,6 +143,90 @@ def model_health():
 # inspection all run in the same execute_tool() used by the MCP transport.
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+DESCRIPTION_JOBS: dict[str, dict] = {}
+DESCRIPTION_LOCK = threading.Lock()
+DESCRIPTION_SLOT = threading.Lock()
+
+
+def _caption_model_available() -> bool:
+    try:
+        with urllib.request.urlopen(CAPTION_URL + "/api/tags", timeout=3) as response:
+            models = json.load(response).get("models", [])
+        return any(row.get("name") == CAPTION_MODEL for row in models)
+    except Exception:
+        return False
+
+
+def describe_batch_images(manifest_path: Path, markdown_path: Path, progress) -> dict:
+    if not _caption_model_available():
+        raise RuntimeError(f"图片描述模型 {CAPTION_MODEL} 未在 Ollama 中找到")
+    with DESCRIPTION_SLOT:
+        def wait_for_ocr():
+            while mcp_pipeline().active_calls():
+                time.sleep(1)
+        return describe_manifest(manifest_path, markdown_path, model=CAPTION_MODEL,
+                                 progress=progress, before_image=wait_for_ocr)
+
+
+def description_status(jid: str) -> dict | None:
+    with DESCRIPTION_LOCK:
+        value = DESCRIPTION_JOBS.get(jid)
+        if value:
+            return dict(value)
+    manifest_path = BOOK_TMP / f"{jid}_images.json"
+    if not manifest_path.is_file():
+        return None
+    items = json.loads(manifest_path.read_text(encoding="utf-8")).get("images", [])
+    completed = sum(item.get("caption", {}).get("status") in {"complete", "insufficient_context", "needs_review"} for item in items)
+    failed = sum(item.get("caption", {}).get("status") == "error" for item in items)
+    status = "done" if completed == len(items) else "partial" if failed else "interrupted"
+    return {"status": status, "total": len(items), "completed": completed, "failed": failed,
+            "result_path": str(BOOK_TMP / f"{jid}.md")}
+
+
+def start_description_job(jid: str) -> dict:
+    manifest_path = BOOK_TMP / f"{jid}_images.json"
+    markdown_path = BOOK_TMP / f"{jid}.md"
+    if not manifest_path.is_file() or not markdown_path.is_file():
+        return {"status": "unavailable", "reason": "saved images or Markdown missing"}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    total = len(manifest.get("images", []))
+    if not total:
+        return {"status": "empty", "total": 0}
+    if not _caption_model_available():
+        return {"status": "unavailable", "reason": f"Caption model {CAPTION_MODEL} is not installed"}
+    with DESCRIPTION_LOCK:
+        prior = DESCRIPTION_JOBS.get(jid)
+        if prior and prior["status"] in {"queued", "running"}:
+            return dict(prior)
+        state = {"status": "queued", "total": total, "completed": 0, "failed": 0,
+                 "model": CAPTION_MODEL, "result_path": str(markdown_path)}
+        DESCRIPTION_JOBS[jid] = state
+
+    def run():
+        with DESCRIPTION_SLOT:
+            with DESCRIPTION_LOCK:
+                DESCRIPTION_JOBS[jid]["status"] = "running"
+            try:
+                def progress(counts):
+                    with DESCRIPTION_LOCK:
+                        DESCRIPTION_JOBS[jid].update(counts)
+                def wait_for_ocr():
+                    while mcp_pipeline().active_calls():
+                        time.sleep(1)
+                counts = describe_manifest(manifest_path, markdown_path, model=CAPTION_MODEL,
+                                           progress=progress, before_image=wait_for_ocr)
+                with DESCRIPTION_LOCK:
+                    DESCRIPTION_JOBS[jid].update(counts, status="partial" if counts["failed"] else "done")
+                if job_get(jid):
+                    job_update(jid, description_status="partial" if counts["failed"] else "done")
+            except Exception as exc:
+                with DESCRIPTION_LOCK:
+                    DESCRIPTION_JOBS[jid].update(status="error", error=str(exc))
+                if job_get(jid):
+                    job_update(jid, description_status="error")
+    threading.Thread(target=run, daemon=True).start()
+    return state
 
 
 def job_get(jid):
@@ -244,9 +328,15 @@ def _run_book_job(jid, pdf_path, source_name, max_tokens, max_pages, dpi, concur
             (BOOK_TMP / f"{jid}_images.json").write_text(
                 json.dumps({"document_id": doc_id, "source_name": source_name,
                             "images": result["image_assets"]}, ensure_ascii=False, indent=2), encoding="utf-8")
+        has_descriptions = mode == "region" and bool(result["image_assets"])
         job_update(jid, status="error" if result["warning"] else "done", error=result["warning"],
                    markdown=result["content"], result_path=str(out_path), usage=result["usage"],
-                   elapsed_ms=result["latency_ms"], monitor=result["monitor"])
+                   elapsed_ms=result["latency_ms"], monitor=result["monitor"],
+                   description_status="queued" if has_descriptions else None)
+        if has_descriptions:
+            description = start_description_job(jid)
+            if description["status"] == "unavailable":
+                job_update(jid, description_status="unavailable")
     else:
         job_update(jid, status="error", error=outcome["error"], monitor=outcome.get("monitor"))
 
@@ -272,13 +362,17 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/batch/"):
             result = batch_status(path.rsplit("/", 1)[-1], BATCH_ROOT)
             return self._json(200, result) if result else self._json(404, {"error": "批处理任务不存在"})
+        if path.startswith("/api/descriptions/"):
+            jid = path.rsplit("/", 1)[-1]
+            if not re.fullmatch(r"[0-9a-f]{12}", jid):
+                return self._json(400, {"error": "invalid job ID"})
+            result = description_status(jid)
+            if not result:
+                return self._json(404, {"error": "description job not found"})
+            return self._json(200, result)
         if path in ("/", "/index.html"):
             self.path = "/index.html"
             return super().do_GET()
-        if path.startswith("/samples/"):
-            return self._serve_samples()
-        if path.startswith("/example_pics/"):
-            return self._serve_example_pics()
         if path.startswith("/api/book/"):
             # /api/book/<id> | /api/book/<id>/raw | /api/book/<id>/page/<n>
             parts = path.strip("/").split("/")
@@ -291,14 +385,6 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/asset/"):
             return self._serve_asset(path)
         return super().do_GET()
-
-    def _serve_samples(self):
-        rel = self.path.split("/samples/", 1)[1]
-        return self._serve_file_from(SAMPLES, rel, "sample")
-
-    def _serve_example_pics(self):
-        rel = self.path.split("/example_pics/", 1)[1]
-        return self._serve_file_from(EXAMPLE_PICS, rel, "example")
 
     def _serve_file_from(self, root: Path, rel: str, label: str):
         rel = rel.split("?", 1)[0]
@@ -412,10 +498,18 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             try:
                 result = start_batch(req.get("folder_path", ""), BATCH_ROOT, LOCAL_MODEL_URL, LOCAL_MODEL,
-                                     req.get("max_tokens", 4096), mcp_pipeline().execute_tool)
+                                     req.get("max_tokens", 4096), mcp_pipeline().execute_tool,
+                                     describe_batch_images, mode=req.get("mode", "region"), caption_model=CAPTION_MODEL,
+                                     caption_version=CAPTION_PROMPT_VERSION)
                 return self._json(200, result)
             except Exception as exc:
                 return self._json(400, {"error": str(exc)})
+        if path.startswith("/api/descriptions/") and path.endswith("/start"):
+            jid = path.split("/")[-2]
+            if not re.fullmatch(r"[0-9a-f]{12}", jid):
+                return self._json(400, {"error": "invalid job ID"})
+            result = start_description_job(jid)
+            return self._json(200 if result["status"] != "unavailable" else 409, result)
         if path.startswith("/api/book/") and path.endswith("/cancel"):
             jid = path.split("/")[-2]
             if not job_get(jid):
@@ -441,7 +535,7 @@ class Handler(SimpleHTTPRequestHandler):
         data = content.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Disposition", f'attachment; filename="xiaomi-ocr-result.{extension}"')
+        self.send_header("Content-Disposition", f'attachment; filename="document-ocr-result.{extension}"')
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -493,6 +587,9 @@ class Handler(SimpleHTTPRequestHandler):
                 result.update(save_dir=str(BOOK_TMP), result_path=str(result_path),
                               document_id=doc_id, asset_prefix=f"{asset_id}_images",
                               asset_base=f"/api/asset/{asset_id}")
+                if result["image_assets"]:
+                    description = start_description_job(asset_id)
+                    result.update(description_job=asset_id, description_status=description["status"])
             return result
         if not stream:
             outcome = mcp_pipeline().execute_tool(name, args)
@@ -562,20 +659,12 @@ class Handler(SimpleHTTPRequestHandler):
         prompt = req.get("prompt")
         # Bound nested region OCR fan-out as well as page-level concurrency.
         concurrency = min(mcp_pipeline().CONCURRENCY, int(req.get("concurrency") or 2))
-        sample = (req.get("sample") or "").strip()
         pdf_b64 = req.get("pdf_base64") or ""
         pdf_name = (req.get("pdf_name") or "book.pdf").strip()
 
         # resolve PDF source
         try:
-            if sample:
-                fp = (SAMPLES / os.path.basename(sample)).resolve()
-                if not str(fp).startswith(str(SAMPLES.resolve()) + os.sep) or not fp.is_file():
-                    self._json(404, {"error": f"sample not found: {sample}"})
-                    return
-                pdf_path = fp
-                pdf_name = fp.name
-            elif pdf_b64.startswith("data:"):
+            if pdf_b64.startswith("data:"):
                 try:
                     _, b64 = pdf_b64.split(",", 1)
                     pdf_b64 = b64
@@ -586,7 +675,7 @@ class Handler(SimpleHTTPRequestHandler):
             elif pdf_b64:
                 pdf_path = self._save_upload(pdf_b64, pdf_name)
             else:
-                self._json(400, {"error": "provide sample or pdf_base64"})
+                self._json(400, {"error": "provide pdf_base64"})
                 return
         except Exception as e:  # noqa: BLE001
             self._json(400, {"error": f"PDF save failed: {e}"})
@@ -699,24 +788,15 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Xiaomi-OCR-0 demo server")
+    ap = argparse.ArgumentParser(description="document workbench server")
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8787)))
     ap.add_argument("--host", default="127.0.0.1")
     args = ap.parse_args()
 
-    gen = ROOT / "generate_samples.py"
-    if gen.is_file() and (not SAMPLES.exists() or not any(SAMPLES.iterdir())):
-        try:
-            import runpy
-
-            runpy.run_path(str(gen), run_name="__main__")
-        except Exception as e:  # noqa: BLE001
-            print(f"[demo] sample generation skipped: {e}", file=sys.stderr)
-
     BOOK_TMP.mkdir(parents=True, exist_ok=True)
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}/"
-    print(f"Xiaomi-OCR-0 Demo  →  {url}")
+    print(f"Document Workbench  →  {url}")
     print("Ctrl+C to stop.")
     try:
         httpd.serve_forever()

@@ -14,4 +14,4 @@ demo/out/
 evaluate_report.json
 
 # Machine-specific MCP client configuration
-skills/xiaomi-ocr/mcp-config.json
+skills/document-ocr/mcp-config.json

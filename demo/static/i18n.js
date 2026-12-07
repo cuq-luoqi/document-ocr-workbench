@@ -61,7 +61,7 @@ const I18N_EN = {
   "解析模式": "Parsing mode",
   "整页": "Page",
   "区域": "Region",
-  "选择文件或样例": "Choose a file or sample",
+  "选择文件": "Choose a file",
   "准备就绪": "Ready",
   "点击解析": "Click to parse",
   "待解析文档": "Document to parse",
@@ -82,10 +82,9 @@ const I18N_EN = {
   "文字": "Text",
   "表格": "Tables",
   "公式": "Formulas",
-  "选择样例，或上传自己的文档": "Choose a sample or upload your own document",
+  "上传文档后开始解析": "Upload a document to begin",
   "试试这些文档": "Try these documents",
   "购物小票、论文公式与古籍书法": "Receipts, research equations and classical calligraphy",
-  "3 个样例": "3 samples",
   "科技不是高高在上，": "Technology should be within reach,",
   "而是服务于每一个人。": "and work for everyone.",
   "如果它帮到了你，欢迎点亮 GitHub 的 Star 和 Hugging Face 的 Like。": "Found it useful? Give us a Star on GitHub and a Like on Hugging Face.",
@@ -110,6 +109,8 @@ const I18N_EN = {
   "PDF 目前用于文档解析；KIE 和 VQA 请上传或选择图像。": "PDFs support document parsing. Upload or select an image for KIE and VQA.",
   "PDF 支持文档解析；字段提取和问答请选择图像。": "PDFs support document parsing. Choose an image for extraction and Q&A.",
   "点击画面开始解析": "Click the document to start parsing",
+  "点击“开始解析”按钮": "Click Start parsing.",
+  "点击“开始解析”按钮处理 PDF": "Click Start parsing to process the PDF.",
   "耗时 —": "LATENCY —",
   "文件超过 55 MiB，请压缩或拆分后重试。": "The file exceeds 55 MiB. Compress or split it and try again.",
   "请选择图像或 PDF 文件": "Please choose an image or PDF file.",
@@ -130,7 +131,7 @@ const I18N_EN = {
   "PDF 解析未完成": "PDF parsing did not complete.",
   "读取解析结果失败": "Failed to read parsing results.",
   "部分页面未完成": "Some pages did not complete.",
-  "请先选择样例或上传文件。": "Choose a sample or upload a file first.",
+  "请先上传文件。": "Upload a file first.",
   "请先输入你的问题。": "Enter your question first.",
   "PDF 解析中…": "Parsing PDF…",
   "区域解析中…": "Parsing regions…",
@@ -140,12 +141,13 @@ const I18N_EN = {
   "流式输出中": "Streaming results",
   "点击画面可重新解析 PDF": "Click to parse the PDF again",
   "点击画面可重新解析": "Click to parse again",
+  "点击“开始解析”按钮可重新解析 PDF": "Click Start parsing to parse the PDF again.",
+  "点击“开始解析”按钮可重新解析": "Click Start parsing to parse again.",
   "确认 PDF 依赖与本机模型已就绪": "Check that PDF dependencies and the local model are ready.",
   "确认本机模型和区域识别依赖已启动": "Check the local model and region-mode dependencies.",
   "点击重试": "Click to retry",
   "部分完成": "Partially complete",
   "已完成": "Complete",
-  "Showcase 加载失败": "Failed to load samples",
   "解析中…": "Parsing…",
   "已复制": "Copied",
   "无法访问剪贴板，请切换原文视图复制，或下载结果。": "Clipboard access failed. Copy from the Raw view or download the result.",
@@ -153,7 +155,6 @@ const I18N_EN = {
   "模型已连接": "Model connected",
   "模型未连接": "Model disconnected",
   "服务未连接": "Service disconnected",
-  "{count} 个样例": "{count} samples",
   "PDF {done}/{total} 页 · {mode}": "PDF {done}/{total} pages · {mode}",
   "区域模式": "Region mode",
   "整页模式": "Page mode",
@@ -162,7 +163,7 @@ const I18N_EN = {
   "版面检测 {ms}ms · 并发 {count}": "Layout {ms}ms · Concurrency {count}",
   "PDF · {count} 页": "PDF · {count} pages"
 };
-const LANGUAGE_KEY = "xiaomi_ocr_demo_language";
+const LANGUAGE_KEY = "document_workbench_language";
 function initialLanguage() {
   const requested = new URLSearchParams(location.search).get("lang");
   let saved;

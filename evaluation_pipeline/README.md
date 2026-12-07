@@ -1,6 +1,6 @@
 # Document Parsing Evaluation Pipeline
 
-This directory provides two inference approaches for document parsing with Xiaomi-OCR-0:
+This directory provides two inference approaches for document parsing with the configured vision model:
 
 1. **End-to-end (e2e)**: Convert a whole-page image directly into Markdown.
 2. **Two-stage**: Use PaddleX to detect layout regions, recognize each region, and assemble the results into page-level Markdown.
@@ -69,7 +69,7 @@ Use [`e2e_img2md.py`](e2e_img2md.py) to generate per-page Markdown:
 python -m evaluation_pipeline.e2e_img2md \
   --input-jsonl "$INPUT_JSONL" \
   --output_dir "$OUTPUT_DIR/e2e" \
-  --model_path "$MODEL" --served_model_name Xiaomi-OCR-0 \
+  --model_path "$MODEL" --served_model_name "$MODEL" \
   --task document --gpu_devices "$GPUS" --port 26000 \
   --gpu_mem_util 0.8 --workers 8 \
   --presence_penalty 0.0 --repetition_penalty 1.0 \
@@ -105,7 +105,7 @@ python -m evaluation_pipeline.twostage_img2md \
   --input-jsonl "$INPUT_JSONL" \
   --layout-jsonl "$LAYOUT_JSONL" \
   --output_dir "$OUTPUT_DIR/stage2" \
-  --model_path "$MODEL" --served_model_name Xiaomi-OCR-0 \
+  --model_path "$MODEL" --served_model_name "$MODEL" \
   --vlm_gpus "$GPUS" --port 26000 --gpu_mem_util 0.8 --workers 8 \
   --temperature 0.0 --top_p 0.8 \
   --presence_penalty 0.0 --repetition_penalty 1.0 \
@@ -158,10 +158,10 @@ with open("/repro/end2end.yaml") as f:
 dataset = config["end2end_eval"]["dataset"]
 dataset["ground_truth"]["data_path"] = "/repro/gt.json"
 dataset["prediction"]["data_path"] = "/repro/predictions"
-with open("/tmp/xiaomi-ocr-eval.yaml", "w") as f:
+with open("/tmp/document-ocr-eval.yaml", "w") as f:
     yaml.safe_dump(config, f, sort_keys=False)
 PY_CONFIG
-python pdf_validation.py --config /tmp/xiaomi-ocr-eval.yaml
+python pdf_validation.py --config /tmp/document-ocr-eval.yaml
 '
 ```
 

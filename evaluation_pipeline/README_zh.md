@@ -1,6 +1,6 @@
 # 文档解析任务评测流程
 
-本目录提供 Xiaomi-OCR-0 文档解析任务的两条推理路线：
+本目录提供 本项目文档解析评测的两条推理路线：
 
 1. **端到端（e2e）**：整页图片直接推理得到 Markdown。
 2. **两阶段（two-stage）**：先用 PP-DocLayoutV3(PaddleX版) 检测版面区域，再逐个区域识别并组装为页面级 Markdown。
@@ -72,7 +72,7 @@ mkdir -p "$OUTPUT_DIR"
 python -m evaluation_pipeline.e2e_img2md \
   --input-jsonl "$INPUT_JSONL" \
   --output_dir "$OUTPUT_DIR/e2e" \
-  --model_path "$MODEL" --served_model_name Xiaomi-OCR-0 \
+  --model_path "$MODEL" --served_model_name "$MODEL" \
   --task document --gpu_devices "$GPUS" --port 26000 \
   --gpu_mem_util 0.8 --workers 8 \
   --presence_penalty 0.0 --repetition_penalty 1.0 \
@@ -108,7 +108,7 @@ python -m evaluation_pipeline.twostage_img2md \
   --input-jsonl "$INPUT_JSONL" \
   --layout-jsonl "$LAYOUT_JSONL" \
   --output_dir "$OUTPUT_DIR/stage2" \
-  --model_path "$MODEL" --served_model_name Xiaomi-OCR-0 \
+  --model_path "$MODEL" --served_model_name "$MODEL" \
   --vlm_gpus "$GPUS" --port 26000 --gpu_mem_util 0.8 --workers 8 \
   --temperature 0.0 --top_p 0.8 \
   --presence_penalty 0.0 --repetition_penalty 1.0 \
@@ -161,10 +161,10 @@ with open("/repro/end2end.yaml") as f:
 dataset = config["end2end_eval"]["dataset"]
 dataset["ground_truth"]["data_path"] = "/repro/gt.json"
 dataset["prediction"]["data_path"] = "/repro/predictions"
-with open("/tmp/xiaomi-ocr-eval.yaml", "w") as f:
+with open("/tmp/document-ocr-eval.yaml", "w") as f:
     yaml.safe_dump(config, f, sort_keys=False)
 PY_CONFIG
-python pdf_validation.py --config /tmp/xiaomi-ocr-eval.yaml
+python pdf_validation.py --config /tmp/document-ocr-eval.yaml
 '
 ```
 

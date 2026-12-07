@@ -3,9 +3,9 @@
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOCAL_URL="${XIAOMI_OCR_LOCAL_URL:-http://127.0.0.1:8000/v1}"
-MODEL="${XIAOMI_OCR_MODEL:-SeerRay-Lab/Xiaomi-OCR-0}"
-OCR_BACKEND="${XIAOMI_OCR_BACKEND:-openai}"
+LOCAL_URL="${DOC_OCR_LOCAL_URL:-http://127.0.0.1:8000/v1}"
+MODEL="${DOC_OCR_MODEL:-SeerRay-Lab/Xiaomi-OCR-0}"
+OCR_BACKEND="${DOC_OCR_BACKEND:-openai}"
 VENV="$SKILL_DIR/.venv"
 
 if [[ -n "${PYTHON_BIN:-}" ]]; then
@@ -27,7 +27,7 @@ if [[ -z "$PYTHON_BIN" ]]; then
 fi
 
 if [[ "$LOCAL_URL" != http://127.0.0.1:* && "$LOCAL_URL" != http://localhost:* && "$LOCAL_URL" != http://\[::1\]:* ]]; then
-  echo "XIAOMI_OCR_LOCAL_URL must use a loopback address (127.0.0.1, localhost, or ::1)." >&2
+  echo "DOC_OCR_LOCAL_URL must use a loopback address (127.0.0.1, localhost, or ::1)." >&2
   exit 1
 fi
 if [[ ! -x "$VENV/bin/python" && ! -x "$VENV/Scripts/python.exe" ]]; then
@@ -46,20 +46,20 @@ else
   echo "Reusing existing MCP dependencies in $VENV"
 fi
 
-REPO_DIR="${XIAOMI_OCR_REPO:-$(cd "$SKILL_DIR/../.." && pwd)}"
+REPO_DIR="${DOC_OCR_REPO:-$(cd "$SKILL_DIR/../.." && pwd)}"
 if [[ ! -f "$REPO_DIR/postprocess/document.py" ]]; then
-  echo "Use install.sh from a complete Xiaomi-OCR-0 checkout, or set XIAOMI_OCR_REPO to that checkout." >&2
+  echo "Use install.sh from a complete document workbench checkout, or set DOC_OCR_REPO to that checkout." >&2
   exit 1
 fi
-export XIAOMI_OCR_REPO="$REPO_DIR"
+export DOC_OCR_REPO="$REPO_DIR"
 "$PY" - "$SKILL_DIR/mcp-config.json" "$PY" "$SKILL_DIR/mcp_ocr_server.py" "$LOCAL_URL" "$MODEL" "$REPO_DIR" "$OCR_BACKEND" <<'PYCONFIG'
 import json, sys
 from pathlib import Path
 output, python, server, url, model, repo, backend = sys.argv[1:]
-Path(output).write_text(json.dumps({"mcpServers": {"xiaomi-ocr": {
+Path(output).write_text(json.dumps({"mcpServers": {"document-ocr": {
     "command": python, "args": [server], "env": {
-        "XIAOMI_OCR_LOCAL_URL": url, "XIAOMI_OCR_MODEL": model, "XIAOMI_OCR_REPO": repo,
-        "XIAOMI_OCR_BACKEND": backend
+        "DOC_OCR_LOCAL_URL": url, "DOC_OCR_MODEL": model, "DOC_OCR_REPO": repo,
+        "DOC_OCR_BACKEND": backend
     }}}}, indent=2) + "\n")
 PYCONFIG
 

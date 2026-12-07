@@ -30,6 +30,7 @@ html[data-theme="light"] .extracted-card{background:#f5fbff}
 .extracted-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
 .save-location{margin:0 0 14px;color:var(--ink2);font-size:12px;overflow-wrap:anywhere}.save-location code{color:var(--accent)}
 .batch-section{margin:28px 0;padding:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel-solid)}
+.batch-mode-row{display:flex;align-items:center;gap:12px;margin:16px 0 0;color:var(--ink2);font-size:14px}
 .batch-controls{display:flex;align-items:center;gap:12px;margin:16px 0}.batch-controls label{font-size:12px;white-space:nowrap}.batch-controls input{flex:1;min-width:0;padding:10px 12px;background:var(--bg2);border:1px solid var(--line2);border-radius:7px}.batch-controls .primary{white-space:nowrap}
 .batch-tip,#batchStatus{font-size:12px;color:var(--ink2);overflow-wrap:anywhere}#batchStatus{margin-top:12px;white-space:pre-line}
 @media(max-width:720px){.batch-controls{align-items:stretch;flex-direction:column}}
@@ -53,7 +54,7 @@ body{font-size:15px;line-height:1.65}
 .task-input small,.prompt-details summary span{font-size:13px}
 .pane-hd{min-height:58px;height:auto;padding-top:8px;padding-bottom:8px}.pane-title{font-size:15px}.step,.badge,.seg button{font-size:13px}
 .source-caption,.result-toolbar{min-height:44px;height:auto;font-size:13px}#stageTitle,#stageHint,.format-note{font-size:13px}
-.click-hint,.pill,.art-foot,.result-foot,.res-empty p,.res-empty .empty-tags{font-size:13px}.res-empty h2{font-size:19px}
+.pill,.art-foot,.result-foot,.res-empty p,.res-empty .empty-tags{font-size:13px}.res-empty h2{font-size:19px}
 .res-body,.res-body .markdown,.res-body .source-view{font-size:15px;line-height:1.75}
 .runtime-panel,.runtime-details>summary,#runtimeStage,#runtimeCountLabel,#runtimeElapsed,.runtime-foot,.runtime-devices strong,#runtimeContext,.runtime-popover,#runtimeEvidence{font-size:12px}
 .runtime-line{height:auto;min-height:30px}.runtime-foot{height:auto;min-height:22px}.runtime-popover{max-height:360px}

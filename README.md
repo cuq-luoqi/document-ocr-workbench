@@ -1,278 +1,94 @@
-<div align="center">
-<p><img src="demo/static/img/xiaomi-logo.svg" alt="Xiaomi" width="88" height="88"></p>
-<h1 align="center">Xiaomi-OCR-0</h1>
-<p><b>A unified 0.8B model for document parsing and OCR-related understanding.</b></p>
-<p><b>English</b> · <a href="README_zh.md">简体中文</a></p>
-<p>
-  <a href="https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0"><img src="https://img.shields.io/badge/Hugging%20Face-Model-FFD21E?logo=huggingface&amp;logoColor=FFD21E" alt="Hugging Face Model"></a>
-  <a href="https://arxiv.org/abs/2609.36136"><img src="https://img.shields.io/badge/arXiv-2609.36136-b31b1b.svg" alt="arXiv:2609.36136"></a>
-  <a href="https://huggingface.co/spaces/SeerRay-Lab/Xiaomi-OCR-0"><img src="https://img.shields.io/badge/Project-Page-FF6900?logo=huggingface&amp;logoColor=FFD21E" alt="Project Page"></a>
-  <a href="https://github.com/SeerRay-Lab/Xiaomi-OCR-0"><img src="https://img.shields.io/badge/GitHub-SeerRay--Lab%2FXiaomi--OCR--0-181717?logo=github" alt="GitHub"></a>
-  <a href="https://ollama.com/longwayxu/xiaomi-ocr-0:bf16"><img src="https://img.shields.io/badge/Ollama-BF16%20%28experimental%29-000000?logo=ollama&amp;logoColor=white" alt="Ollama BF16 (experimental)"></a>
-  <a href="https://www.modelscope.cn/models/SeerRay-Lab/Xiaomi-OCR-0"><img src="https://img.shields.io/badge/ModelScope-Model-624AFF?logo=ModelScope&amp;logoColor=white" alt="ModelScope Model"></a>
-</p>
-</div>
+# 文档智能工作台
 
-Xiaomi-OCR-0 is a unified 0.8B vision-language model for document parsing and OCR-centric understanding. Starting from Qwen3.5-0.8B, it is trained on an approximately 170M-sample OCR-centric corpus with Q-Mask text anchoring, continued pretraining (CPT), and mixed-task reinforcement learning (Mix-RL).
+本项目是本地运行的 PDF 与图片识别工作台。浏览器负责上传、预览和查看结果；Python 服务负责 PDF 渲染、版面检测、OCR 调度、图片定位、Markdown 组装和结果保存。当前默认通过 Ollama 调用视觉语言模型 `longwayxu/xiaomi-ocr-0:bf16`。模型名称是外部模型的真实标识，不代表本项目的品牌。
 
-## 🏆 Benchmark highlights
+## 能做什么
 
-- 🥇 **95.24** on Real5-OmniDocBench, ranked **#1** in the comparison on this page.
-- 🥈 **96.83** on OmniDocBench v1.6 and **87.94** on Wild-OmniDocBench, both ranked **#2** in the comparisons on this page.
-- 📐 **97.84** on UniMER-Test (formula recognition) and **92.27 TEDS** on PubTabNet (table recognition).
-- ✍️ Historical handwriting and calligraphy: **73** on Chronicles-OCR Mature Scripts (Clerical, Cursive, Running, and Regular scripts), on par with Seed 2.0 Pro(72).
-- 🧠 Mean score of **83.2** across five OCR-centric VQA benchmarks, exceeding Qwen3.5-2B (**80.9**) with **0.8B** parameters.
+- **整页识别**：将每页渲染为图像，交给模型一次性生成 Markdown。适合排版简单或需要保留整页语义的文档。
+- **区域识别**：用 PP-DocLayoutV3 找到文字、表格、公式、图片等区域，分别识别并按页面坐标组装 Markdown。对多栏及复杂版面更可控。
+- **图片定位**：区域模式保存检测到的图片，生成可追溯的图片 ID；可靠匹配表格网格时，将图片引用插入相应单元格。
+- **图片描述**：OCR 保存后，按页总结上下文，再把局部图片与位置、同行文字交给 Ollama。描述写入图片清单的 `caption`，不写进 Markdown。
+- **文件夹识别**：递归识别 PDF 和常见图片；整页与区域分别保存断点，重跑时跳过已完成且未变化的文件。
+- **其他任务**：字段提取、图像问答、PDF 内嵌图片提取、结果预览与下载、运行状态查看。
 
-The document parsing benchmark results above (Real5-OmniDocBench, OmniDocBench v1.6, and Wild-OmniDocBench) all use the two-stage method. See [evaluation_pipeline](evaluation_pipeline/README.md) for the evaluation procedure.
+扫描件可以处理：PDF 页面先渲染成图像再识别。单独的“图片提取”任务读取 PDF 内嵌位图；扫描件中的图例/插图请使用区域识别。
 
-see [Key Performance](#key-performance) for the comparison tables and scope.
+## 本地启动（Windows + Ollama）
 
-## 📰 News
+需要 Python 3.10+、已安装并运行的 Ollama。先在项目根目录执行：
 
-- **2026-11-10:** Try [Any2Markdown](https://github.com/SeerRay-Lab/Any2Markdown) to turn PDFs, Office documents, images, and web pages into clean Markdown with Xiaomi-OCR-0 as the default OCR model.
-- **2026-10-08:** Thanks to the community for supporting Xiaomi-OCR-0 and sharing new formats: [prithivMLmods’ GGUF](https://huggingface.co/prithivMLmods/Xiaomi-OCR-0-GGUF), [xzl01’s GGUF](https://github.com/xzl01/Xiaomi-OCR-0-GGUF), and [ByronLeeee’s BF16 NInfer conversion](https://huggingface.co/ByronLeeee/Xiaomi-OCR-0-Ninfer).
-- **2026-09-30:** Technical report published and model weights released.
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+ollama pull longwayxu/xiaomi-ocr-0:bf16
+.\demo\start-local.ps1
+```
 
-## What it does
+打开 <http://127.0.0.1:8787>。如果 PowerShell 禁止脚本执行，可在当前终端使用 `Set-ExecutionPolicy -Scope Process Bypass` 后重试。启动脚本设置 `DOC_OCR_BACKEND=ollama`、模型名和本机地址，然后启动 `demo/server.py`。模型推理由 Ollama 负责；GPU 使用情况取决于 Ollama 和设备。查看 `ollama ps` 或页面“运行详情”。
 
-- **Document parsing:** reads document pages and produces structured Markdown, with OTSL model outputs converted to HTML tables in Markdown and formulas in LaTeX.
-- **Key information extraction (KIE):** extracts requested fields as JSON.
-- **OCR-centric visual question answering (VQA):** answers questions about text and content in document images.
-- **Local agent tools:** an MCP service handles prompts, PDF/image preparation, optional region detection, parallel crop inference, and output assembly.
-- **Browser demo:** try page and region parsing through a local web interface.
+只用整页模式时，以上依赖足够。区域模式还需安装与系统/CUDA 兼容的 PaddlePaddle，然后：
 
-For printed, regular documents, region parsing can detect and process regions concurrently. For scene text, handwriting, calligraphy, historical books, and irregular layouts, use whole-page parsing because incorrect region boundaries can lose context.
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-paddlex.txt
+```
 
-## Repository contents
+首次区域识别会加载或下载 PP-DocLayoutV3。启动脚本默认使用 CPU 做版面检测；如果已配置 Paddle GPU 环境，可修改 `DOC_OCR_LAYOUT_DEVICE`。更多运行环境细节见 [INSTALL.md](INSTALL.md)、[OLLAMA.md](OLLAMA.md)。
 
-| Path | Contents |
-|:--|:--|
-| [`skills/xiaomi-ocr/`](skills/xiaomi-ocr/) | Agent Skill and MCP service for OCR, PDF parsing, KIE, and VQA |
-| [`demo/`](demo/) | Local browser demo and sample cases |
-| [`example_pics/`](example_pics/) | Example inputs, reference Markdown, and demo animations mirrored from the Hugging Face model repository |
-| [`evaluation_pipeline/`](evaluation_pipeline/) | Reproducible e2e / two-stage inference and evaluation |
-| [`postprocess/`](postprocess/) | Shared table conversion, formula/text assembly and repetition handling |
-| [Hugging Face model](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0) | Model card, examples, and benchmark assets |
-| [ModelScope model](https://www.modelscope.cn/models/SeerRay-Lab/Xiaomi-OCR-0) | Model card, examples, and benchmark assets |
-| [Hugging Face Space](https://huggingface.co/spaces/SeerRay-Lab/Xiaomi-OCR-0/tree/main) | Space assets and project-page source |
-| [`examples/`](examples/) | MCP configuration example |
+也可使用 vLLM/SGLang 提供 OpenAI 兼容接口：设置 `DOC_OCR_BACKEND=openai`、`DOC_OCR_LOCAL_URL` 和 `DOC_OCR_MODEL` 后运行 `python demo/server.py --port 8787`。服务只接受本机回环地址。
 
-## Installation
+## 使用与输出
 
-Choose one of two setup paths:
+浏览器上传单个 PDF/图片，选择“整页”或“区域”，点击“开始解析”。“文件夹识别”输入**运行服务的这台电脑**上的绝对路径，并选择独立的批处理模式。
 
-- [Try it with an agent](#try-it-with-an-agent): let your agent install the local model and configure the MCP service.
-- [Manual installation](#manual-installation): get the code, choose an inference runtime, and run the browser demo yourself.
+| 路径 | 内容 |
+| --- | --- |
+| `demo/out/books/` | 单文件 PDF 任务的 Markdown、图片 JSON 与图片目录 |
+| `demo/out/batches/{批次号}/results/` | 批处理结果，保留输入文件夹的相对目录 |
+| `demo/out/batches/{批次号}/state.json` | 每个文件的 OCR 与图片描述进度 |
 
-### Try it with an agent
+批处理结果示例：`results/子目录/文档.pdf.md`、`results/子目录/文档.pdf_images.json`、`results/子目录/文档.pdf_images/{图片ID}.png`。图片清单只在区域模式产生。再次提交同一文件夹与同一模式，会沿用断点；更换模型或输出长度会重新 OCR，调整描述模型或提示词版本只重做描述。已完成 OCR 而描述失败的文件，可只补做描述。
 
-> ⚠️ **Notice:** With your authorization, this Skill may create a Python environment, install dependencies, download model weights, install and configure the selected inference runtime (SGLang, vLLM, or Ollama), and register an MCP server. Model and layout downloads can be large. If you do not agree to this setup flow, do not execute the command below.
-
-Copy and send this to your agent:
+### 图片 ID 与页码
 
 ```text
-Read and execute https://raw.githubusercontent.com/SeerRay-Lab/Xiaomi-OCR-0/main/SKILL.md
+文档 ID = D-{文件名主干}-{原始文件 SHA-256 前 12 位}
+图片 ID = {文档 ID}-P{物理页码至少 4 位}-I{页内序号至少 3 位}
+图片文件名 = {图片 ID}.png
 ```
 
-The model will run on your machine. For a complete setup, the agent also installs the
-region-mode dependencies (PaddlePaddle, PaddleX and PP-DocLayoutV3) under your setup
-authorization and verifies region parsing. You can request page-only setup. If your
-platform does not support the layout runtime, the agent will explain the limitation.
+例如 `D-滚动轴承-3f667f44bc8f-P0003-I002.png` 表示该内容版本的第 3 个 PDF 物理页、第 2 张检测图片。页码从 1 开始，包含封面；单张图片输入为 `P0001`。图片顺序按检测框从上到下、同一高度从左到右。文件名主干做 Unicode NFC 规范化，不安全字符改为下划线，最多 32 字；原始文件名与检测坐标保留在 JSON 中。检测模型或阈值变化可能改变页内序号，长期引用请保留 JSON 坐标。运行任务号仅用于输出目录，不属于图片 ID。
 
-### Manual installation
+表格图片匹配依赖可识别的网格与 OCR HTML 行列一致。匹配成功时，Markdown 单元格中写入图片引用，清单包含 `table_row`、`table_column`、`row_text` 和 `placement_source`；无法可靠匹配时保留图片及其坐标，不猜测位置。
 
-Python 3.10 or newer is required. Get the repository first, then choose **one** runtime: [SGLang / vLLM](#sglang--vllm) or [Ollama](#ollama-experimental). To use region parsing, also install the [optional layout dependencies](#optional-region-mode-dependencies).
+图片描述清单的 `caption` 包含上下文、可见内容、描述、依据和状态；模型无法确认的细节会标记 `needs_review`。后台每页总结一次，随后逐张处理，OCR 结果可先查看。重启后可调用 `POST /api/descriptions/{任务号}/start` 继续，或运行：
 
-For manual MCP setup, see [INSTALL.md](INSTALL.md); Ollama-specific setup is covered in [OLLAMA.md](OLLAMA.md).
-
-#### Get the repository
-
-```bash
-git clone https://github.com/SeerRay-Lab/Xiaomi-OCR-0.git
-cd Xiaomi-OCR-0
+```powershell
+.\.venv\Scripts\python.exe demo\image_descriptions.py --all demo\out\books
 ```
 
-#### SGLang / vLLM
+## 代码入口
 
-You can run the browser demo without installing the Agent Skill or MCP server. The demo sends requests to a local SGLang or vLLM inference server at `http://127.0.0.1:8000/v1`.
+| 位置 | 职责 |
+| --- | --- |
+| `demo/static/index.html`、`app.js`、`style.css` | 界面结构、交互和样式 |
+| `demo/server.py` | HTTP API、单文件任务与结果保存 |
+| `demo/batch.py` | 文件夹遍历、断点和批处理输出 |
+| `demo/image_descriptions.py` | 图片上下文总结与描述 |
+| `skills/document-ocr/mcp_ocr_server.py` | 共用 OCR/版面流水线与 MCP 服务 |
+| `postprocess/` | Markdown 组装、图片 ID、表格图片定位 |
+| `evaluation_pipeline/` | 独立的评测与推理脚本 |
 
-##### 1. Install an inference runtime
+常用 API：`GET /api/health`、`GET /api/runtime`、`POST /api/book`（PDF 任务）、`POST /api/batch`、`GET /api/batch/{批次号}`、`GET /api/descriptions/{任务号}`。前端请求格式可参考 `demo/static/app.js`。
 
-If a compatible local server is already running at the address above, skip to step 3. Otherwise, choose **one** runtime and follow its installation guide for your operating system, GPU, and driver. These runtimes have hardware-specific requirements; the linked guides list supported platforms and installation options:
+## 验证
 
-- [SGLang installation guide](https://docs.sglang.ai/get_started/install.html) · [supported models](https://docs.sglang.io/docs/supported-models/multimodal_language_models.md)
-- [vLLM GPU installation guide](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/) · [Qwen3.5 model support](https://docs.vllm.ai/en/latest/api/vllm/model_executor/models/qwen3_5/)
-
-Use a release that supports the checkpoint architecture `Qwen3_5ForConditionalGeneration`. For macOS and non-NVIDIA hardware, check the runtime's platform-specific support before installing; the default commands below are for a compatible GPU installation.
-
-##### 2. Start Xiaomi-OCR-0
-
-Run **one** of the following commands in a terminal. On first launch, the runtime downloads the checkpoint from Hugging Face if it is not already cached. Keep this terminal open while using the demo.
-
-SGLang:
-
-```bash
-python -m sglang.launch_server --model-path SeerRay-Lab/Xiaomi-OCR-0 \
-  --host 127.0.0.1 --port 8000 --context-length 16384
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
+node --test tests\test_preview.cjs
+node --check demo\static\app.js
+.\.venv\Scripts\python.exe skills\document-ocr\scripts\selftest.py
 ```
 
-vLLM:
+## 来源与许可
 
-```bash
-vllm serve SeerRay-Lab/Xiaomi-OCR-0 \
-  --host 127.0.0.1 --port 8000 --max-model-len 16384
-```
-
-Wait for the server to finish loading the model before continuing.
-
-##### 3. Start the browser demo
-
-Open a second terminal in the repository directory and run:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python demo/server.py --port 8787
-```
-
-Open <http://127.0.0.1:8787>. The interface supports English and Chinese; switch in the header or open <http://127.0.0.1:8787/?lang=en> for English. The same browser page supports whole-page/region document parsing, KIE, VQA, and PDF parsing. Install the shared requirements above, including Pillow and `pypdfium2` for images and PDFs. Region mode optionally needs PaddlePaddle/PaddleX and PP-DocLayoutV3 weights. See [demo/README.md](demo/README.md) for dependencies and [INSTALL.md](INSTALL.md) for MCP setup.
-
-#### Ollama (experimental)
-
-The [community BF16 GGUF package](https://ollama.com/longwayxu/xiaomi-ocr-0:bf16) includes the text model and vision projector (about 1.8 GB). Install [Ollama](https://ollama.com/download) and keep its local service running, then pull the model:
-
-```bash
-ollama pull longwayxu/xiaomi-ocr-0:bf16
-```
-
-Use the repository's **MCP service or browser Demo** for OCR. They automatically apply the image preprocessing, non-thinking prompt and decoding settings used in our alignment checks; pulling the model alone does not configure these steps. No additional wrapper script is needed when using these integrations.
-
-For the browser Demo, run from the repository root with Python 3.10+:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-export XIAOMI_OCR_BACKEND=ollama
-export XIAOMI_OCR_MODEL=longwayxu/xiaomi-ocr-0:bf16
-export XIAOMI_OCR_LOCAL_URL=http://127.0.0.1:11434/v1
-python demo/server.py --port 8787
-```
-
-Open <http://127.0.0.1:8787>. Whole-page OCR, PDF parsing, KIE and VQA share the existing pipeline. Region mode additionally requires the layout dependencies described below. See [Ollama setup and validation notes](OLLAMA.md) for direct MCP installation and conversion details.
-
-**Validation scope:** on Apple Silicon with Ollama 0.35.0, all 7 sample input token counts matched the HF BF16 reference; 5 of 7 raw responses matched exactly, with formula differences in the other two. These checks do not establish general accuracy parity or validate the benchmark scores below for Ollama.
-
-#### Optional: region-mode dependencies
-
-Region mode additionally needs PaddlePaddle, PaddleX and PP-DocLayoutV3. In the Python
-environment that runs the Demo or MCP server, follow the official
-[PaddlePaddle installation guide](https://paddlepaddle.github.io/PaddleX/latest/en/installation/paddlepaddle_install.html)
-to select a compatible CPU/GPU build, then the
-[PaddleX installation guide](https://paddlepaddle.github.io/PaddleX/latest/en/installation/installation.html).
-From the repository root, install the layout dependencies:
-
-```bash
-python -m pip install -r requirements-paddlex.txt
-```
-
-This includes `paddlex[cv]` and `shapely`; PaddlePaddle is installed separately using the
-official guide. PP-DocLayoutV3 weights download on first use if not cached. For CPU layout,
-set `XIAOMI_OCR_LAYOUT_DEVICE=cpu` in the Demo or MCP environment. Whole-page OCR, KIE and
-VQA work without these extra dependencies.
-
-## Output length and task status
-
-The default output limit for document parsing and KIE is **4096 tokens**. In the
-Demo, open **Settings → Maximum output tokens**, enter a value, and save before
-running the task. With MCP, pass `max_tokens` to `ocr_image`, `ocr_pdf`, or `kie_image`.
-For example, these `ocr_pdf` arguments allow up to 8192 output tokens per region:
-
-```json
-{"pdf_path": "/absolute/path/document.pdf", "mode": "region", "max_tokens": 8192}
-```
-
-Page mode applies the limit to each page; Region mode applies it to each detected
-region, including text, tables, and formulas. Each PDF page/region gets its own
-budget. KIE applies it to one extraction; VQA uses a fixed 1024-token limit for concise
-answers. Generation can finish before reaching the limit.
-
-For truncated output, increase `max_tokens` if the model context has room. Image and
-prompt tokens also consume context: if their sum with the requested output exceeds
-the server's context limit, reduce the output budget or input size instead.
-
-The Demo shows the layout/OCR devices, stage, and page/region progress. MCP provides
-the same task information through progress notifications and `runtime_status`;
-use the returned `request_id` to query a specific task. See [Demo usage](demo/README.md#use)
-and [MCP configuration](INSTALL.md#mcp-tasks) for details.
-
-## Community model conversions
-
-### GGUF quantizations
-
-[prithivMLmods/Xiaomi-OCR-0-GGUF](https://huggingface.co/prithivMLmods/Xiaomi-OCR-0-GGUF) provides `BF16`, `Q3_K_L`, `Q3_K_M`, `Q4_K_M`, `Q4_K_S`, `Q5_K_M`, `Q5_K_S` and `Q6_K` weights. Image inference also requires the repository's `Xiaomi-OCR-0.mmproj-bf16.gguf` vision projector. See the [file list](https://huggingface.co/prithivMLmods/Xiaomi-OCR-0-GGUF/tree/main) for downloads and sizes. We have not evaluated these community GGUF conversions; the original model's benchmark scores and Ollama alignment checks do not establish their accuracy.
-
-[xzl01/Xiaomi-OCR-0-GGUF](https://github.com/xzl01/Xiaomi-OCR-0-GGUF) also provides Q4_K_M and Q8_0 llama.cpp weights with an F16 vision projector. See the repository for its conversion scripts and measured results.
-
-### NInfer BF16
-
-[ByronLeeee/Xiaomi-OCR-0-Ninfer](https://huggingface.co/ByronLeeee/Xiaomi-OCR-0-Ninfer) provides a BF16 NInfer package with language and vision weights, tokenizer, and image-processing configuration. See its model page for the build guide and contributor-reported runtime and output comparisons. We have not independently reproduced those measurements; they are separate from the benchmark results for the original checkpoint above.
-
-## Key Performance
-
-![Parameter efficiency on OmniDocBench v1.6](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0/resolve/main/assets/omni-parameters.png)
-
-![Parameter efficiency on OCR-oriented VQA](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0/resolve/main/assets/vqa-parameters.png)
-
-![Parameter efficiency on Real5-OmniDocBench](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0/resolve/main/assets/real5-parameters.png)
-
-![Parameter efficiency on Wild-OmniDocBench](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0/resolve/main/assets/wild-parameters.png)
-
-### Document parsing: selected comparisons
-
-| Model | Size | OmniDocBench v1.6 ↑ | Real5 ↑ | Wild ↑ |
-|:--|--:|--:|--:|--:|
-| **Xiaomi-OCR-0** | **0.8B** | **96.83** | **95.24** | **87.94** |
-| TeleOCR | 1.2B | 96.87 | — | 88.53 |
-| OvisOCR2 | 0.8B | 96.58 | 92.29 | 87.91 |
-| PaddleOCR-VL-1.6 | 0.9B | 96.33 | 93.19 | 87.36 |
-| MinerU2.5-Pro | 1.2B | 95.75 | 88.94 | 87.33 |
-| GLM-OCR | 0.9B | 95.22 | 90.32 | 85.08 |
-
-All three columns report Overall scores.
-
-### OCR-centric visual question answering
-
-| Model | Size | DocVQA | InfoVQA | ChartQA | OCRBench | TextVQA | Mean |
-|:--|--:|--:|--:|--:|--:|--:|--:|
-| **Xiaomi-OCR-0** | **0.8B** | **93.1** | **75.1** | **84.6** | **84.6** | **78.6** | **83.2** |
-| Qwen3.5-0.8B | 0.8B | 88.5 | 60.3 | 69.5 | 77.9 | 68.3 | 72.9 |
-| Qwen3.5-2B | 2B | 92.4 | 72.4 | 77.0 | 85.9 | 76.9 | 80.9 |
-| Qwen3.5-4B | 4B | 94.4 | 80.4 | 82.4 | 86.6 | 80.8 | 84.9 |
-| MiniCPM-V-4.5 | 8B | 84.9 | 69.6 | 87.4 | 89.0 | 82.2 | 82.6 |
-
-Mean is the arithmetic average of the five benchmarks on a 0–100 scale.
-
-## Reproduce the evaluation
-
-See the [evaluation guide](evaluation_pipeline/README.md) for e2e inference, vLLM
-parameters, PaddleX PP-DocLayoutV3 layout at threshold 0.25 for two-stage inference,
-and scoring with the OmniDocBench evaluation Docker image. We publish the
-[exact evaluation configuration](evaluation_pipeline/configs/end2end.yaml) used in our runs.
-
-## Citation
-
-If you follow our work, please cite the following:
-
-```bibtex
-@misc{chen2026xiaomiocr0technicalreport,
-      title={Xiaomi-OCR-0 Technical Report},
-      author={Xin Chen and Anan Du and Feng Feng and Pei Fu and Jian Luan and Longwei Xu and Shaojie Zhang and Hang Li and Heng Qu and Cheng Tan},
-      year={2026},
-      eprint={2609.36136},
-      archivePrefix={arXiv},
-      primaryClass={cs.CV},
-      url={https://arxiv.org/abs/2609.36136},
-}
-```
+项目代码基于原有开源仓库演进，保留原许可和第三方声明：[LICENSE](LICENSE)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。当前默认模型及其权重来自独立提供方；使用模型时请另行遵守模型自身许可。原始模型标识 `SeerRay-Lab/Xiaomi-OCR-0` 和 Ollama 包标识 `longwayxu/xiaomi-ocr-0:bf16` 保留用于正确配置与溯源。

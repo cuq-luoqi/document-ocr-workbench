@@ -4,8 +4,8 @@ const DEFAULT_CFG = {
   max_tokens: 4096,
   temperature: 0,
 };
-const LS_KEY = "xiaomi_ocr_demo_cfg";
-const THEME_KEY = "xiaomi_ocr_demo_theme";
+const LS_KEY = "document_workbench_cfg";
+const THEME_KEY = "document_workbench_theme";
 
 const state = {
   items: [],
@@ -53,7 +53,7 @@ function saveCfg(c) { localStorage.setItem(LS_KEY, JSON.stringify(c)); }
 function cfg() { return loadCfg(); }
 
 /* ── optional result views: RAW / JSON stay hidden unless enabled in settings ── */
-const VIEW_KEY = "xiaomi-ocr-show-views";
+const VIEW_KEY = "document-workbench-show-views";
 function showViews() { return localStorage.getItem(VIEW_KEY) !== "0"; }
 function recordResult(text, meta) {
   state.lastText = String(text || "");
@@ -83,7 +83,7 @@ function paintResult() {
   } else {
     el.classList.remove("typing", "source-view");
     el.classList.add("markdown");
-    el.innerHTML = state.lastTask === "images" ? renderExtractedImages(state.extractedImages || [], state.lastMeta && state.lastMeta.save_dir) : state.lastTask === "kie" ? "<pre><code>" + escapeHtml(state.lastText) + "</code></pre>" : renderMarkdown(normalizeOcrOutput(state.lastText));
+    el.innerHTML = state.lastTask === "images" ? renderExtractedImages(state.extractedImages || [], state.lastMeta && state.lastMeta.save_dir) : state.lastTask === "kie" ? "<pre><code>" + escapeHtml(state.lastText) + "</code></pre>" : renderMarkdown(normalizeOcrOutput(markdownWithSavedImages({content: state.lastText, ...(state.lastMeta || {})})));
   }
   const pane = $("resPane");
   if (pane) pane.scrollTop = 0;
@@ -230,13 +230,6 @@ function updateTaskInputs() {
   $("kieFields").addEventListener("input", resetResult);
   $("vqaQuestion").addEventListener("input", resetResult);
 })();
-
-function firePulse() {
-  const p = $("pulse");
-  p.classList.remove("go");
-  void p.offsetWidth;
-  p.classList.add("go");
-}
 
 /* ── markdown + katex ── */
 function escapeHtml(s) {
@@ -782,6 +775,7 @@ function resetResult() {
   state.lastText = "";
   state.lastMeta = null;
   state.extractedImages = null;
+  state.descriptionJob = null;
   $("btnCopy").disabled = true;
   $("btnDownload").disabled = true;
   $("resText").classList.remove("source-view", "typing");
@@ -790,9 +784,7 @@ function resetResult() {
   $("resEmpty").style.display = "flex";
   uiText("badgeRight", () => t("待解析"));
   $("badgeRight").className = "badge";
-  uiText("sideHint", () => t("点击画面开始解析"));
-  const hint = $("clickHint");
-  if (hint) { uiText(hint, () => t("点击图片 · 开始解析")); hint.style.opacity = ""; }
+  uiText("sideHint", () => t("点击“开始解析”按钮"));
 }
 
 function paintPills() {
@@ -857,7 +849,7 @@ $("imgUpload").onchange = function () {
     state.task = "document";
     document.querySelectorAll("#taskSeg button").forEach(function (b) { b.classList.toggle("active", b.dataset.task === "document"); });
     updateTaskInputs(); resetResult();
-    uiText("sideHint", () => t("点击画面解析 PDF 全部页面"));
+    uiText("sideHint", () => t("点击“开始解析”按钮处理 PDF"));
     this.value = "";
     return;
   }
@@ -879,7 +871,7 @@ $("imgUpload").onchange = function () {
     uiText("badgeLeft", () => t("IMAGE"));
     updateTaskInputs();
     resetResult();
-    uiText("sideHint", () => t("点击画面开始实时解析"));
+    uiText("sideHint", () => t("点击“开始解析”按钮"));
   };
   r.readAsDataURL(f);
   this.value = "";
@@ -973,7 +965,7 @@ async function runImageOcr(dataUrl, prompt, task, mode) {
   }
 }
 
-/** Resolve a data URL for whatever is on stage (custom or showcase). */
+/** Resolve a data URL for the current document preview. */
 async function stageImageDataUrl() {
   if (state.custom && state.custom.dataUrl) return state.custom.dataUrl;
   if (state.custom && state.custom.isPdf) throw new Error("PDF 不能用于图像任务");
@@ -1024,6 +1016,8 @@ async function runPdfParse(file) {
   return { content: raw.markdown || "", latency_ms: raw.elapsed_ms || status.elapsed_ms || 0,
     usage: status.usage || {}, model: status.model || "本地视觉模型", pages: status.total || 0,
     asset_prefix: raw.asset_prefix, asset_base: raw.asset_base,
+    description_job: status.description_status && status.description_status !== "unavailable" ? started.id : null,
+    description_status: status.description_status,
     warning: status.status !== "done" ? (status.error || "部分页面未完成") : "" };
 }
 
@@ -1034,6 +1028,27 @@ function markdownWithSavedImages(data) {
     (_, filename) => "(" + data.asset_base + "/" + encodeURIComponent(filename) + ")");
   return markdown.replaceAll(new RegExp('src="' + data.asset_prefix + '/([^"\\n]*\\.png)"', "g"),
     (_, filename) => 'src="' + data.asset_base + '/' + encodeURIComponent(filename) + '"');
+}
+
+async function watchDescriptions(jobId, meta) {
+  if (!jobId || !["queued", "running"].includes(meta.description_status)) return;
+  state.descriptionJob = jobId;
+  uiText("stageHint", () => "图片描述生成中（文字结果已可使用）");
+  for (let attempt = 0; attempt < 300 && state.descriptionJob === jobId; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    if (state.descriptionJob !== jobId) return;
+    try {
+      const response = await fetch("/api/descriptions/" + encodeURIComponent(jobId));
+      if (!response.ok) continue;
+      const result = await response.json();
+      if (result.status === "queued" || result.status === "running") {
+        uiText("stageHint", () => "图片描述 " + (result.completed || 0) + "/" + (result.total || 0));
+        continue;
+      }
+      uiText("stageHint", () => result.status === "done" ? "图片描述已完成" : "部分图片描述待重试");
+      return;
+    } catch (_) { /* transient local connection error; retry */ }
+  }
 }
 
 function renderExtractedImages(images, saveDir) {
@@ -1055,7 +1070,7 @@ async function runPdfImageExtraction(file) {
   return data;
 }
 
-$("srcPane").onclick = async function () {
+async function runParse() {
   if (state.busy) return;
   const item = itemById(state.activeId);
 
@@ -1063,16 +1078,12 @@ $("srcPane").onclick = async function () {
   const task = state.task;
   const useRegion = task === "document" && state.mode === "region";
 
-  if (!item && !state.custom) { showError("请先选择样例或上传文件。"); return; }
+  if (!item && !state.custom) { showError("请先上传文件。"); return; }
   if (task === "vqa" && !$("vqaQuestion").value.trim()) { showError("请先输入你的问题。"); $("vqaQuestion").focus(); return; }
   clearError();
   resetResult();
   setBusy(true);
   resetRuntimeProgress();
-  firePulse();
-  $("imgWrap").classList.add("thinking");
-  const hint = $("clickHint");
-  if (hint) { uiText(hint, () => t(isPdf ? "PDF 解析中…" : (useRegion ? "区域解析中…" : "思考中…"))); hint.style.opacity = "1"; }
   uiText("sideHint", () => t(isPdf ? "PDF 页面渲染与解析中" : (useRegion ? "版面检测与区域识别" : "识别中…")));
   uiText("stageHint", () => t(isPdf ? "PDF…" : (useRegion ? "REGION…" : "OCR…")));
   uiText("badgeRight", () => t("LIVE"));
@@ -1107,12 +1118,12 @@ $("srcPane").onclick = async function () {
       recordResult(data.content, data);
       if (data.warning) showError("部分 PDF 页面失败，已保留可下载的结果：{error}", {error: data.warning});
       el.innerHTML = renderMarkdown(normalizeOcrOutput(markdownWithSavedImages(data)));
+      void watchDescriptions(data.description_job, data);
       uiText("pillLat", () => "LATENCY " + ((data.latency_ms || 0) / 1000).toFixed(2) + "s");
       uiText("pillTok", () => "TOKENS " + ((data.usage && data.usage.completion_tokens) || "—"));
       uiText("pillModeText", () => t("PDF · {count} 页", {count: data.pages})); setLed("on");
-      uiText("sideHint", () => t("点击画面可重新解析 PDF"));
+      uiText("sideHint", () => t("点击“开始解析”按钮可重新解析 PDF"));
       uiText("stageHint", () => t("PDF · DONE"));
-      if (hint) { uiText(hint, () => t("点击解析")); hint.style.opacity = ""; }
     } else {
       const dataUrl = await stageImageDataUrl();
       if (useRegion) {
@@ -1124,13 +1135,13 @@ $("srcPane").onclick = async function () {
       el.classList.add("markdown");
       recordResult(data.content, data);
       el.innerHTML = renderMarkdown(markdownWithSavedImages(data));
+      void watchDescriptions(data.description_job, data);
       uiText("pillLat", () => "LATENCY " + ((data.latency_ms || 0) / 1000).toFixed(2) + "s");
       uiText("pillTok", () => "TOKENS " + ((data.usage && data.usage.completion_tokens) || "—"));
       uiText("pillModeText", () => t("REGION · " + okN + "/" + count));
       setLed("on");
       uiText("sideHint", () => t("版面检测 {ms}ms · 并发 {count}", {ms: data.layout_ms || 0, count: data.concurrency || 4}));
       uiText("stageHint", () => t("REGION · " + count + " · " + okN + " ok"));
-      if (hint) { uiText(hint, () => t("点击解析")); hint.style.opacity = ""; }
       } else {
       const chosenPrompt = task === "document" ? ($("docPrompt").value || LIVE_PROMPT) : "";
       data = await runImageOcr(dataUrl, chosenPrompt, task, "page");
@@ -1146,9 +1157,8 @@ $("srcPane").onclick = async function () {
       uiText("pillLat", () => "LATENCY " + lat);
       uiText("pillTok", () => "TOKENS " + (u.completion_tokens != null ? u.completion_tokens : "—"));
       uiText("pillModeText", () => t(task === "document" ? "LIVE" : (task === "kie" ? "KIE · LIVE" : "VQA · LIVE"))); setLed("on");
-      uiText("sideHint", () => t("点击画面可重新解析"));
+      uiText("sideHint", () => t("点击“开始解析”按钮可重新解析"));
       uiText("stageHint", () => t((task === "document" ? "PAGE" : task.toUpperCase()) + " · LIVE"));
-      if (hint) { uiText(hint, () => t("点击解析")); hint.style.opacity = ""; }
       }
     }
   } catch (e) {
@@ -1162,14 +1172,12 @@ $("srcPane").onclick = async function () {
       setLed("err");
       uiText("sideHint", () => t(isPdf ? "确认 PDF 依赖与本机模型已就绪" : "确认本机模型和区域识别依赖已启动"));
       uiText("stageHint", () => t("ERROR"));
-      if (hint) { uiText(hint, () => t("点击重试")); hint.style.opacity = ""; }
   } finally {
     setBusy(false);
     if (state.lastText) { uiText("badgeRight", () => t(state.lastMeta && state.lastMeta.warning ? "部分完成" : "已完成")); paintResult(); }
-    $("imgWrap").classList.remove("thinking");
     if (isPdf) setTimeout(function () { $("taskProgress").hidden = true; }, 1100);
   }
-};
+}
 
 // Runtime snapshots come from the shared monitor. Idle pages do not poll devices.
 let runtimeState = null, runtimeReceivedAt = 0;
@@ -1303,26 +1311,8 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape") $("runtimeDetails").open = false;
 });
 
-/* load */
-// function loadShowcase() {
-//   return fetch("/showcase.json")
-//     .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-//     .then(function (data) {
-//       state.items = (data && data.items) || [];
-//       renderThumbs();
-//       uiText("sampleCount", () => t("{count} 个样例", {count: state.items.length}));
-//       const first = state.items[0];
-//       if (first) selectItem(first.id);
-//     })
-//     .catch(function (e) {
-//       uiText("stageTitle", () => t("Showcase 加载失败"));
-//       showError(e.message);
-//     });
-// }
-
 (function init() {
   if (!localStorage.getItem(LS_KEY)) localStorage.setItem(LS_KEY, JSON.stringify(DEFAULT_CFG));
-  // loadShowcase();
   checkHealth();
   fetch("/api/runtime").then(r => r.ok ? r.json() : Promise.reject()).then(info => {
     if (!runtimeState) showRuntime(info);
@@ -1353,10 +1343,10 @@ function setBusy(busy) {
   state.busy = busy;
   document.querySelectorAll("#thumbs button, #taskSeg button, #modeSeg button, #btnUpload, #btnRun, #btnSettings, #docPrompt, #kieFields, #vqaQuestion, #imgUpload").forEach(el => { el.disabled = busy; });
   uiText("btnRun", () => t(busy ? "解析中…" : "开始解析 ↗"));
-  $("srcPane").setAttribute("aria-busy", String(busy));
+  $("resPane").setAttribute("aria-busy", String(busy));
   if (!busy) document.querySelectorAll("#modeSeg button").forEach(el => { el.disabled = state.task !== "document"; });
 }
-$("btnRun").onclick = () => $("srcPane").onclick();
+$("btnRun").onclick = runParse;
 $("btnUpload").onclick = () => $("imgUpload").click();
 $("btnCopy").onclick = async function () {
   try {
@@ -1419,7 +1409,7 @@ async function checkHealth() {
   }
 }
 
-// Refresh sample labels without resetting user input, task progress or OCR output.
+// Refresh interface labels without resetting input, progress or OCR output.
 document.addEventListener("languagechange", () => {
   renderThumbs();
   if (runtimeState) showRuntime(runtimeState);
@@ -1432,9 +1422,25 @@ document.addEventListener("languagechange", () => {
 /* Local folder OCR. The checkpoint is stored by the server after every file. */
 let batchPoll = null;
 let batchBusy = false;
+let batchMode = localStorage.getItem("document_batch_mode") === "page" ? "page" : "region";
+function setBatchMode(mode) {
+  batchMode = mode;
+  localStorage.setItem("document_batch_mode", mode);
+  document.querySelectorAll("#batchModeSeg button").forEach(button => {
+    const selected = button.dataset.batchMode === mode;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", selected ? "true" : "false");
+  });
+}
+document.querySelectorAll("#batchModeSeg button").forEach(button => {
+  button.onclick = () => setBatchMode(button.dataset.batchMode);
+});
+setBatchMode(batchMode);
 function showBatchStatus(job) {
-  const lines = [`${job.status} · ${job.completed}/${job.total} 已完成 · ${job.failed} 失败`];
-  if (job.current) lines.push(`正在处理：${job.current}`);
+  const lines = [`${job.mode === "page" ? "整页" : "区域"} · ${job.status} · ${job.completed}/${job.total} 已完成 · ${job.failed} 失败`,
+    `已识别 ${job.ocr_completed || 0} 个文件`];
+  if (job.mode === "region") lines.push(`已描述 ${job.described || 0}/${job.images || 0} 张图片`);
+  if (job.current) lines.push(`正在${job.phase === "caption" ? "生成图片描述" : "识别"}：${job.current}`);
   if (job.output_dir) lines.push(`保存位置：${job.output_dir}`);
   (job.errors || []).forEach(item => lines.push(`失败：${item.file} — ${item.error}`));
   $("batchStatus").textContent = lines.join("\n");
@@ -1464,7 +1470,7 @@ $("btnBatch").onclick = async function () {
   this.disabled = true;
   try {
     const response = await fetch("/api/batch", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({folder_path: folder, max_tokens: cfg().max_tokens})});
+      body: JSON.stringify({folder_path: folder, mode: batchMode, max_tokens: cfg().max_tokens})});
     const job = await response.json();
     if (!response.ok) throw new Error(job.error || "无法启动文件夹识别");
     localStorage.setItem("document_batch_folder", folder);
