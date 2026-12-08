@@ -54,6 +54,31 @@ def _summary(state: dict) -> dict:
                        if item["status"] in {"error", "caption_error"}][:20]}
 
 
+def _page_cache_dir(output: Path, signature: str, config: dict) -> Path:
+    key = hashlib.sha256(json.dumps({"source": str(output), "signature": signature,
+                                     "config": config}, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return output.with_name(output.name + ".pages") / key
+
+
+def _cached_pages(directory: Path) -> dict[int, dict]:
+    pages = {}
+    if not directory.is_dir():
+        return pages
+    for path in directory.glob("*.json"):
+        if not path.stem.isdecimal() or int(path.stem) < 1:
+            continue
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            if (row.get("ok") is not True or not isinstance(row.get("text"), str)
+                    or not isinstance(row.get("image_assets", []), list)
+                    or any(not Path(asset["path"]).is_file() for asset in row.get("image_assets", []))):
+                continue
+            pages[int(path.stem)] = row
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return pages
+
+
 def start(folder: str, output_root: Path, model_url: str, model: str, max_tokens: int,
           execute_tool, describe_images=None, *, mode: str = "region",
           caption_model: str = "", caption_version: str = "") -> dict:
@@ -124,59 +149,79 @@ def start(folder: str, output_root: Path, model_url: str, model: str, max_tokens
 def _run(source: Path, state_path: Path, state: dict, execute_tool, model_url: str,
          model: str, max_tokens: int, describe_images, mode: str) -> None:
     try:
+        # Finish OCR for the folder before starting potentially long image captions.
         for rel, item in state["files"].items():
-            if item["status"] == "done":
+            if item["status"] != "pending":
                 continue
             state["current"] = rel
             output = Path(item["output"])
             manifest = Path(item["manifest"])
-            if item["status"] == "pending":
-                state["phase"] = "ocr"
+            state["phase"] = "ocr"
+            _write_state(state_path, state)
+            source_path = source / Path(rel)
+            is_pdf = source_path.suffix.lower() == ".pdf"
+            try:
+                args = {"model_url": model_url, "model": model, "max_tokens": max_tokens,
+                        "mode": mode}
+                if mode == "region":
+                    doc_id = make_document_id(source_path.name, source_path.read_bytes())
+                    assets_dir = output.with_name(output.stem + "_images")
+                    try:
+                        old_images = json.loads(manifest.read_text(encoding="utf-8")).get("images", [])
+                    except (FileNotFoundError, ValueError):
+                        old_images = []
+                    args.update(assets_dir=str(assets_dir), asset_prefix=assets_dir.name,
+                                document_id=doc_id, source_name=source_path.name)
+                args.update({"pdf_path": str(source_path), "keep_partial": True,
+                             "concurrency": 2 if mode == "region" else 4,
+                             "dpi": 150} if is_pdf else {"image_path": str(source_path)})
+                if is_pdf:
+                    cache_dir = _page_cache_dir(output, item["signature"], state["config"])
+                    args["cached_pages"] = _cached_pages(cache_dir)
+                    failed_pages = []
+                    def save_page(page, result):
+                        if result.get("ok"):
+                            _write_state(cache_dir / f"{page:04d}.json", result)
+                        else:
+                            failed_pages.append(f"{page}: {result.get('error', 'unknown error')}")
+                    outcome = execute_tool("ocr_pdf", args, on_page=save_page)
+                else:
+                    outcome = execute_tool("ocr_image", args)
+                if not outcome["ok"]:
+                    raise RuntimeError(outcome["error"])
+                result = outcome["result"]
+                if is_pdf and result.get("failed_pages"):
+                    raise RuntimeError(f"{result['failed_pages']} 页 OCR 失败；已保存成功页面断点。" +
+                                       "；".join(failed_pages[:3]))
+                output.parent.mkdir(parents=True, exist_ok=True)
+                temp = output.with_suffix(".tmp")
+                temp.write_text(result["markdown"], encoding="utf-8")
+                temp.replace(output)
+                if mode == "region":
+                    _write_state(manifest, {"document_id": doc_id, "source_name": source_path.name,
+                                            "source_path": str(source_path), "images": result.get("image_assets", [])})
+                    current_filenames = {image["filename"] for image in result.get("image_assets", [])}
+                    for image in old_images:
+                        filename = image.get("filename", "")
+                        if valid_image_filename(filename) and filename not in current_filenames:
+                            (assets_dir / filename).unlink(missing_ok=True)
+                item.update(status="ocr_done", image_count=len(result.get("image_assets", [])) if mode == "region" else 0,
+                            caption_completed=0, error="")
+            except Exception as exc:
+                item.update(status="error", error=str(exc))
                 _write_state(state_path, state)
-                source_path = source / Path(rel)
-                is_pdf = source_path.suffix.lower() == ".pdf"
-                try:
-                    args = {"model_url": model_url, "model": model, "max_tokens": max_tokens,
-                            "mode": mode}
-                    if mode == "region":
-                        doc_id = make_document_id(source_path.name, source_path.read_bytes())
-                        assets_dir = output.with_name(output.stem + "_images")
-                        try:
-                            old_images = json.loads(manifest.read_text(encoding="utf-8")).get("images", [])
-                        except (FileNotFoundError, ValueError):
-                            old_images = []
-                        args.update(assets_dir=str(assets_dir), asset_prefix=assets_dir.name,
-                                    document_id=doc_id, source_name=source_path.name)
-                    args.update({"pdf_path": str(source_path), "keep_partial": False,
-                                 "concurrency": 2 if mode == "region" else 4,
-                                 "dpi": 150} if is_pdf else {"image_path": str(source_path)})
-                    outcome = execute_tool("ocr_pdf" if is_pdf else "ocr_image", args)
-                    if not outcome["ok"]:
-                        raise RuntimeError(outcome["error"])
-                    result = outcome["result"]
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    temp = output.with_suffix(".tmp")
-                    temp.write_text(result["markdown"], encoding="utf-8")
-                    temp.replace(output)
-                    if mode == "region":
-                        _write_state(manifest, {"document_id": doc_id, "source_name": source_path.name,
-                                                "source_path": str(source_path), "images": result.get("image_assets", [])})
-                        current_filenames = {image["filename"] for image in result.get("image_assets", [])}
-                        for image in old_images:
-                            filename = image.get("filename", "")
-                            if valid_image_filename(filename) and filename not in current_filenames:
-                                (assets_dir / filename).unlink(missing_ok=True)
-                    item.update(status="ocr_done", image_count=len(result.get("image_assets", [])) if mode == "region" else 0,
-                                caption_completed=0, error="")
-                except Exception as exc:
-                    item.update(status="error", error=str(exc))
-                    _write_state(state_path, state)
-                    continue
-                _write_state(state_path, state)
+                continue
+            _write_state(state_path, state)
             if not item["image_count"]:
                 item.update(status="done", caption_completed=0, error="")
                 _write_state(state_path, state)
                 continue
+        for rel, item in state["files"].items():
+            if item["status"] != "ocr_done":
+                continue
+            state["current"] = rel
+            output = Path(item["output"])
+            manifest = Path(item["manifest"])
             state["phase"] = "caption"
             _write_state(state_path, state)
             try:

@@ -15,6 +15,8 @@
 
 ## 本地启动（Windows + Ollama）
 
+无 sudo 的 Linux GPU 服务器部署见 [DEPLOY_LINUX.md](DEPLOY_LINUX.md)。
+
 需要 Python 3.10+、已安装并运行的 Ollama。先在项目根目录执行：
 
 ```powershell
@@ -46,7 +48,9 @@ ollama pull longwayxu/xiaomi-ocr-0:bf16
 | `demo/out/batches/{批次号}/results/` | 批处理结果，保留输入文件夹的相对目录 |
 | `demo/out/batches/{批次号}/state.json` | 每个文件的 OCR 与图片描述进度 |
 
-批处理结果示例：`results/子目录/文档.pdf.md`、`results/子目录/文档.pdf_images.json`、`results/子目录/文档.pdf_images/{图片ID}.png`。图片清单只在区域模式产生。再次提交同一文件夹与同一模式，会沿用断点；更换模型或输出长度会重新 OCR，调整描述模型或提示词版本只重做描述。已完成 OCR 而描述失败的文件，可只补做描述。
+批处理结果示例：`results/子目录/文档.pdf.md`、`results/子目录/文档.pdf_images.json`、`results/子目录/文档.pdf_images/{图片ID}.png`。图片清单只在区域模式产生。再次提交同一文件夹与同一模式，会沿用断点；更换模型或输出长度会重新 OCR，调整描述模型或提示词版本只重做描述。已完成 OCR 而描述失败的文件，可只补做描述。PDF 的成功页面另外保存在同名 `.pages/` 断点目录；中断后只重识别缺失页面。批处理会先完成所有待处理文件的 OCR，再集中生成图片描述。
+
+区域 OCR 的某个裁剪块达到输出上限时会将 Token 预算逐次加倍，最多到 16384。图片描述的页摘要若返回无效 JSON，会缩短输入重试；仍失败时直接截取该页 OCR 原文作为上下文，并在 `page_summaries` 标注 `ocr_text_fallback`。这类恢复不会丢弃已保存的 Markdown 和图片。
 
 ### 图片 ID 与页码
 

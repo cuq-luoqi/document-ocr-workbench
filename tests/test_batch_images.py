@@ -11,6 +11,78 @@ import batch
 
 
 class BatchImagesTest(unittest.TestCase):
+    def test_pdf_page_checkpoint_survives_failed_file_and_resume(self):
+        scratch = Path(__file__).resolve().parents[1] / "demo" / "out"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            source = root / "input"
+            source.mkdir()
+            (source / "book.pdf").write_bytes(b"%PDF-1.7 example")
+            output_root = root / "batches"
+            calls = []
+
+            def execute_tool(name, args, on_page=None):
+                calls.append(set(args.get("cached_pages", {})))
+                if len(calls) == 1:
+                    on_page(1, {"ok": True, "text": "保存的第一页", "usage": {},
+                                "ms": 1, "error": "", "image_assets": []})
+                    on_page(2, {"ok": False, "text": "", "usage": {}, "ms": 1,
+                                "error": "second page failed"})
+                    return {"ok": True, "result": {"failed_pages": 1, "markdown": "partial"}}
+                return {"ok": True, "result": {"markdown": "保存的第一页\n\n第二页", "image_assets": []}}
+
+            def run():
+                started = batch.start(str(source), output_root, "http://localhost/v1",
+                                      "model", 4096, execute_tool, mode="page")
+                for _ in range(100):
+                    result = batch.status(started["id"], output_root)
+                    if result["status"] != "running":
+                        return result
+                    time.sleep(0.02)
+                self.fail("batch did not finish")
+
+            self.assertEqual(run()["failed"], 1)
+            self.assertEqual(run()["completed"], 1)
+            self.assertEqual(calls, [set(), {1}])
+
+    def test_folder_finishes_ocr_before_caption_phase(self):
+        scratch = Path(__file__).resolve().parents[1] / "demo" / "out"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            source = root / "input"
+            source.mkdir()
+            for name in ("a.png", "b.png"):
+                (source / name).write_bytes(name.encode())
+            events = []
+
+            def execute_tool(name, args):
+                events.append("ocr:" + args["source_name"])
+                assets_dir = Path(args["assets_dir"])
+                assets_dir.mkdir(parents=True, exist_ok=True)
+                image_id = args["document_id"] + "-P0001-I001"
+                picture = assets_dir / (image_id + ".png")
+                picture.write_bytes(b"crop")
+                return {"ok": True, "result": {"markdown": "识别文字", "image_assets": [
+                    {"image_id": image_id, "page": 1, "filename": picture.name, "path": str(picture)}]}}
+
+            def describe(manifest, markdown, progress):
+                events.append("caption:" + manifest.name)
+                progress({"completed": 1, "failed": 0})
+                return {"completed": 1, "failed": 0}
+
+            started = batch.start(str(source), root / "batches", "http://localhost/v1",
+                                  "model", 4096, execute_tool, describe, mode="region")
+            for _ in range(100):
+                result = batch.status(started["id"], root / "batches")
+                if result["status"] != "running":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(result["status"], "done")
+            self.assertEqual(events[:2], ["ocr:a.png", "ocr:b.png"])
+            self.assertEqual(len(events), 4)
+
     def test_page_and_region_modes_keep_separate_checkpoints(self):
         scratch = Path(__file__).resolve().parents[1] / "demo" / "out"
         scratch.mkdir(parents=True, exist_ok=True)

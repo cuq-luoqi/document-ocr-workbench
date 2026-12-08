@@ -14,6 +14,15 @@ import image_descriptions
 
 
 class CaptionResumeTest(unittest.TestCase):
+    def test_invalid_page_summary_retries_then_uses_ocr_text(self):
+        malformed = json.JSONDecodeError("Unterminated string", '{"summary":"abc', 11)
+        with patch.object(image_descriptions, "_ollama_chat", side_effect=[malformed, malformed]) as chat:
+            result, timing = image_descriptions._request_page_summary("本页介绍齿轮参数。", "model", "http://local")
+        self.assertEqual(chat.call_count, 2)
+        self.assertEqual(result["status"], "ocr_text_fallback")
+        self.assertEqual(result["summary"], "本页介绍齿轮参数。")
+        self.assertEqual(timing, {})
+
     def test_json_only_and_resume(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -74,17 +74,25 @@ def _ollama_chat(payload: dict, url: str, *, parse_json: bool = True) -> tuple[d
 
 
 def _request_page_summary(page_text: str, model: str, url: str) -> tuple[dict, dict]:
-    payload = {"model": model, "messages": [
-        {"role": "system", "content": SUMMARY_PROMPT},
-        {"role": "user", "content": "本页 OCR 原文：\n" + page_text[:2600]}],
-        "format": SUMMARY_SCHEMA, "stream": False, "think": False, "keep_alive": "10m",
-        "options": {"temperature": 0, "num_predict": 220, "num_ctx": 4096}}
-    result, timing = _ollama_chat(payload, url)
-    if not isinstance(result.get("summary"), str) or not result["summary"].strip():
-        raise ValueError("page context model returned an empty summary")
-    if not isinstance(result.get("topic"), str):
-        raise ValueError("page context model returned an invalid topic")
-    return {"topic": result["topic"].strip()[:120], "summary": result["summary"].strip()[:300]}, timing
+    # A small vision model sometimes ends a schema-constrained reply inside a JSON
+    # string. Retry once with a shorter input, then use only the OCR text as context.
+    for limit, budget in ((2600, 512), (1000, 512)):
+        payload = {"model": model, "messages": [
+            {"role": "system", "content": SUMMARY_PROMPT},
+            {"role": "user", "content": "本页 OCR 原文：\n" + page_text[:limit]}],
+            "format": SUMMARY_SCHEMA, "stream": False, "think": False, "keep_alive": "10m",
+            "options": {"temperature": 0, "num_predict": budget, "num_ctx": 4096}}
+        try:
+            result, timing = _ollama_chat(payload, url)
+            if not isinstance(result, dict) or not isinstance(result.get("summary"), str) or not result["summary"].strip():
+                raise ValueError("page context model returned an empty summary")
+            if not isinstance(result.get("topic"), str):
+                raise ValueError("page context model returned an invalid topic")
+            return {"topic": result["topic"].strip()[:120], "summary": result["summary"].strip()[:300]}, timing
+        except (json.JSONDecodeError, ValueError, TypeError, KeyError) as exc:
+            last_error = str(exc)
+    return {"topic": "", "summary": page_text[:180], "status": "ocr_text_fallback",
+            "error": last_error}, {}
 
 
 def _context(markdown: str, item: dict, page_summary: dict | None = None) -> dict:

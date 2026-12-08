@@ -361,8 +361,20 @@ def ocr_image(image_path: str | None = None, image_url: str | None = None,
         if task_type == "figure":
             return i, None, int((time.monotonic() - started) * 1000)
         crop = _crop(image, region["bbox_2d"])
-        result = _chat(crop, PROMPTS.get(task_type, PROMPTS["text"]), max_tokens,
-                       monitor=monitor, region=i + 1, **options, **context)
+        budget = max_tokens
+        while True:
+            try:
+                result = _chat(crop, PROMPTS.get(task_type, PROMPTS["text"]), budget,
+                               monitor=monitor, region=i + 1, **options, **context)
+                break
+            except RuntimeError as exc:
+                retry_tokens = min(budget * 2, 16384)
+                if "output was truncated" not in str(exc) or retry_tokens <= budget:
+                    raise
+                if monitor:
+                    monitor.emit("ocr", "retry", f"Region {i + 1} output reached {budget} tokens; retrying with {retry_tokens}",
+                                 region=i + 1, **context)
+                budget = retry_tokens
         return i, result, int((time.monotonic() - started) * 1000)
     workers = min(CONCURRENCY, max(1, concurrency or CONCURRENCY), max(1, len(ocr_indices)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -481,6 +493,7 @@ def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
             mode: str = "page", max_pages: int | None = None, dpi: int = 150,
             max_tokens: int = MAX_TOKENS, *, monitor=None, prompt=None, concurrency=None,
             chat_options=None, on_render=None, on_page=None, keep_partial=False,
+            cached_pages: dict[int, dict] | None = None,
             assets_dir: str | None = None, asset_prefix: str = "images",
             document_id: str | None = None, source_name: str = "document.pdf") -> dict:
     if mode not in {"page", "region"}:
@@ -496,6 +509,8 @@ def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
         try:
             if monitor:
                 monitor.check_cancelled()
+            if cached_pages and i + 1 in cached_pages:
+                return i, {**cached_pages[i + 1], "cached": True}
             if pages[i] is None:
                 return i, {"ok": True, "text": "", "usage": {}, "ms": 0, "error": ""}
             image_b64 = base64.b64encode(pages[i]).decode()
@@ -529,7 +544,7 @@ def ocr_pdf(pdf_path: str | None = None, pdf_base64: str | None = None,
             i, result = future.result()
             outputs[i] = result
             usage = merge_usage(usage, result["usage"])
-            if on_page:
+            if on_page and not result.get("cached"):
                 on_page(i + 1, result)
             if monitor:
                 if not result["ok"]:
@@ -615,6 +630,7 @@ def _run_tool(name, args, monitor, on_render=None, on_page=None):
                    max_pages=args.get("max_pages"), dpi=int(args.get("dpi", 150)), max_tokens=int(args.get("max_tokens", MAX_TOKENS)),
                    prompt=args.get("prompt"), concurrency=args.get("concurrency"), monitor=monitor, chat_options=options,
                    on_render=on_render, on_page=on_page, keep_partial=args.get("keep_partial", False),
+                   cached_pages=args.get("cached_pages"),
                    assets_dir=args.get("assets_dir"), asset_prefix=args.get("asset_prefix", "images"),
                    document_id=args.get("document_id"), source_name=args.get("source_name", "document.pdf"))
 

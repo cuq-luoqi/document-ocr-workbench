@@ -4,7 +4,6 @@ from __future__ import annotations
 import html
 import re
 
-import cv2
 import numpy as np
 
 
@@ -23,6 +22,7 @@ def _groups(indices: np.ndarray) -> list[int]:
 
 
 def _grid_boundaries(gray: np.ndarray, rows: int, columns: int) -> tuple[list[int], list[int]] | None:
+    import cv2  # Only region mode needs OpenCV; page mode can run with base dependencies.
     height, width = gray.shape
     dark = cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY_INV)[1]
     horizontal = cv2.morphologyEx(
